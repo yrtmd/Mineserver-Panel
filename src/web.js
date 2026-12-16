@@ -31,7 +31,10 @@ function validateInitData(initData) {
   if (!initData) return null;
   const params = new URLSearchParams(initData);
   const hash = params.get('hash');
-  if (!hash) return null;
+  if (!hash) {
+    log.warn('initData: нет hash');
+    return null;
+  }
   params.delete('hash');
 
   const dataCheckString = [...params.entries()]
@@ -47,11 +50,19 @@ function validateInitData(initData) {
   // защита от подбора тайминга
   const a = Buffer.from(computed, 'hex');
   const b = Buffer.from(hash, 'hex');
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    // Подпись не совпала: почти всегда = BOT_TOKEN в env не тот, которым
+    // Telegram подписал initData (бот пересоздавался в BotFather?).
+    log.warn(`initData: подпись не совпала (hash=${hash.slice(0, 8)}…, computed=${computed.slice(0, 8)}…) — проверьте BOT_TOKEN`);
+    return null;
+  }
 
   // initData живёт недолго — не принимаем старше суток
   const authDate = Number(params.get('auth_date') ?? 0);
-  if (!authDate || Date.now() / 1000 - authDate > 86400) return null;
+  if (!authDate || Date.now() / 1000 - authDate > 86400) {
+    log.warn(`initData: устарел (auth_date=${authDate})`);
+    return null;
+  }
 
   try { return JSON.parse(params.get('user') ?? 'null'); } catch { return null; }
 }
@@ -106,7 +117,10 @@ function createServer() {
   });
 
   const port = Number(process.env.PORT || 3000);
-  server.listen(port, () => log.info(`Mini App server: http://0.0.0.0:${port}`));
+  // onlyListen: true — не стартуем автоматически (для тестов)
+  if (process.env.WEB_AUTOSTART !== 'false') {
+    server.listen(port, () => log.info(`Mini App server: http://0.0.0.0:${port}`));
+  }
   return server;
 }
 
