@@ -25,15 +25,27 @@ async function generateText(prompt, { apiKey, model, maxTokens = 220 } = {}) {
         max_tokens: maxTokens,
         temperature: 1.1,
       }),
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.timeout(45000),
     });
     if (!res.ok) {
       const body = await res.text().catch(() => '');
-      return { ok: false, error: `HTTP ${res.status}: ${body.slice(0, 150)}` };
+      return { ok: false, error: `HTTP ${res.status}: ${body.slice(0, 200)}` };
     }
     const data = await res.json();
-    const text = data?.choices?.[0]?.message?.content?.trim();
-    if (!text) return { ok: false, error: 'пустой ответ модели' };
+    // CometAPI: некоторые ошибки приходят с HTTP 200 внутри error-объекта
+    if (data?.error) {
+      return { ok: false, error: `API error: ${String(data.error.message ?? JSON.stringify(data.error)).slice(0, 200)}` };
+    }
+    const msg = data?.choices?.[0]?.message;
+    const text = String(msg?.content ?? '').trim()
+      // reasoning-модели кладут текст в reasoning_content, когда content пуст
+      || String(msg?.reasoning_content ?? '').trim();
+    if (!text) {
+      // Сырой ответ в лог — иначе «пустой ответ» не отладить
+      log.warn('LLM пустой ответ, сырье:', JSON.stringify(data).slice(0, 300));
+      const finish = data?.choices?.[0]?.finish_reason;
+      return { ok: false, error: `пустой ответ модели${finish ? ` (finish_reason: ${finish})` : ''}` };
+    }
     return { ok: true, text };
   } catch (e) {
     return { ok: false, error: e?.message ?? String(e) };
