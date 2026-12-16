@@ -92,7 +92,6 @@ function render(d){
   st.className='state '+L.state;
 
   document.getElementById('cpu').textContent=(L.cpu??0).toFixed(1)+'%';
-  document.getElementById('cpuS').textContent='';
   const memPct=L.memLimit?Math.round(L.memUsed/L.memLimit*100):0;
   document.getElementById('ram').textContent=memPct+'%';
   document.getElementById('ramS').textContent=fmtB(L.memUsed)+' / '+(L.memLimit?fmtB(L.memLimit):'?');
@@ -101,7 +100,10 @@ function render(d){
   document.getElementById('diskS').textContent=fmtB(L.diskUsed??0)+' / '+(L.diskLimit?fmtB(L.diskLimit):'?');
   document.getElementById('up').textContent=fmtU(L.uptime);
   document.getElementById('plS').textContent=L.players+' из '+(L.maxPlayers||'?');
+}
 
+/** Отрисовка графиков и сервисов — редко (данные точек меняются раз в 2 мин). */
+function renderCharts(d){
   const pts=d.points||[];
   const cpu=[],ram=[],pl=[];
   for(const p of pts){cpu.push(p.cpu??0);ram.push(p.memPct??0);pl.push(p.players??0);}
@@ -114,7 +116,7 @@ function render(d){
     document.getElementById('cpuRange').textContent=f(t0)+' — '+f(t1);
   }
   document.getElementById('players').textContent=
-    pts.length? `сейчас: ${L.players}, максимум за период: ${Math.max(...pl)}` : '';
+    pts.length? `сейчас: ${pts.at(-1).players}, максимум за период: ${Math.max(...pl)}` : '';
 
   const svc=document.getElementById('svc');
   if(d.services?.length){
@@ -122,9 +124,26 @@ function render(d){
       `<div class="svc"><span class="dot ${s.ok?'ok':(s.ok===false?'bad':'')}"></span>`+
       `${s.name}${s.ping!=null?` · ${s.ping} мс`:''}${s.up24!=null?` · аптайм ${s.up24}%`:''}</div>`).join('');
   } else svc.textContent='нет данных';
-
-  document.getElementById('upd').textContent='обновлено '+new Date(d.at*1000).toLocaleTimeString('ru-RU');
 }
+
+/** Индикатор свежести: сколько секунд назад цикл собрал последнюю точку. */
+function tickFreshness(dataAt){
+  const el=document.getElementById('upd');
+  const upd=()=>{
+    const age=Math.max(0, Math.floor(Date.now()/1000 - dataAt));
+    el.textContent = age < 10 ? 'данные только что · цикл жив'
+      : age < 60 ? `данные ${age} сек назад · цикл жив`
+      : age < 300 ? `данные ${Math.floor(age/60)} мин назад · цикл работает`
+      : `данные ${Math.floor(age/60)} мин назад · цикл не отвечает?`;
+  };
+  upd();
+  clearInterval(freshTimer);
+  freshTimer = setInterval(upd, 1000);
+}
+let freshTimer = null;
+
+let lastData = null;
+let lastChartAt = 0;
 
 async function load(){
   try{
@@ -132,19 +151,24 @@ async function load(){
     const isTelegram = !!(tg && tg.initData);
     if(!isTelegram){
       document.getElementById('st').textContent='вне Telegram';
-      document.getElementById('upd').textContent='Откройте панель через кнопку 🖥 Панель в боте';
+      document.getElementById('upd').textContent='Откройте панель через кнопку меню ☰ бота';
       return;
     }
     const r=await fetch('/api/metrics?initData='+encodeURIComponent(tg.initData));
     if(!r.ok) throw new Error('HTTP '+r.status);
-    render(await r.json());
+    const d = await r.json();
+    lastData = d;
+    render(d);            // цифры — каждые 2 сек
+    tickFreshness(d.at);  // индикатор — раз в секунду
+    // графики — раз в 2 минуты (точки прибавляются раз в 2 мин)
+    if(Date.now() - lastChartAt > 115000){ renderCharts(d); lastChartAt = Date.now(); }
   }catch(e){
     document.getElementById('st').textContent='ошибка';
     document.getElementById('upd').textContent=String(e.message||e);
   }
 }
 load();
-setInterval(load, 60000); // автообновление раз в минуту
+setInterval(load, 2000); // цифры раз в 2 сек; графики внутри load не чаще раза в 2 мин
 </script>
 </body>
 </html>
