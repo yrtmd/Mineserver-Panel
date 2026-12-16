@@ -187,16 +187,26 @@ async function getQueryFromLog() {
 
   const text = lr.text ?? '';
   // Последняя строка "There are N of a max of M players online: nick1, nick2"
-  // (или "...players online" без ников). Vanilla/RCON-формат, понимается и модами.
+  // (или "...players online" без ников). Vanilla/RCON-формат.
+  // Ники: только буквы/цифры/_/-, разделённые запятой с пробелом — чтобы
+  // не схватить чужие строки (AllTheLeaks и т.п.).
   let names = [];
   let players = 0;
   let maxPlayers = 0;
-  const listMatches = [...text.matchAll(/There are (\d+) of a max of (\d+) players online[:\s]*([^\n]*)/gi)];
+  const listMatches = [
+    ...text.matchAll(/There are (\d+) of a max of (\d+) players online(?:[:]?\s*)?([A-Za-z0-9_\- ,]*)/g),
+  ];
   const last = listMatches[listMatches.length - 1];
   if (last) {
     players = Number(last[1]);
     maxPlayers = Number(last[2]);
-    names = last[3].split(',').map(s => s.trim()).filter(s => s && s.toLowerCase() !== 'none');
+    names = last[3]
+      .split(',')
+      .map(s => s.trim())
+      .filter(s => /^[A-Za-z0-9_\-]{1,16}$/.test(s));
+    // Счётчик должен сходиться с числом ников; если нет — верим счётчику,
+    // а имена не показываем (чтобы не вывести мусор).
+    if (names.length !== players) names = players === 0 ? [] : names.slice(0, players);
   }
   return { ...lr, query: { players, maxPlayers, names, fromLog: true } };
 }
