@@ -9,27 +9,33 @@ const { log } = require('./log');
 
 const BASE = 'https://api.cometapi.com/v1';
 
-/** Запрос к LLM. Возвращает текст или null. Никогда не бросает. */
-async function generateText(prompt, { apiKey, model, maxTokens = 220 } = {}) {
+/** Запрос к LLM. Возвращает текст или null. Никогда не бросает.
+ *  deepseek-v4.1-flash — thinking-модель: reasoning тратит токены ДО ответа,
+ *  поэтому max_tokens должен быть с запасом, а reasoning_content — игнорироваться. */
+async function generateText(prompt, { apiKey, model, maxTokens = 2000 } = {}) {
   if (!apiKey) return { ok: false, error: 'NO_KEY' };
   try {
+    const body = {
+      model: model || 'deepseek-v4.1-flash',
+      messages: [{ role: 'user', content: prompt }],
+      max_tokens: maxTokens,
+      temperature: 1.1,
+    };
+    // Пытаемся отключить thinking (для моделей с переключателем; провайдеры
+    // без поддержки поля просто игнорируют его)
+    body.chat_template_kwargs = { thinking: false };
     const res = await fetch(`${BASE}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
       },
-      body: JSON.stringify({
-        model: model || 'deepseek-v4.1-flash',
-        messages: [{ role: 'user', content: prompt }],
-        max_tokens: maxTokens,
-        temperature: 1.1,
-      }),
-      signal: AbortSignal.timeout(45000),
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(90000),
     });
     if (!res.ok) {
-      const body = await res.text().catch(() => '');
-      return { ok: false, error: `HTTP ${res.status}: ${body.slice(0, 200)}` };
+      const b = await res.text().catch(() => '');
+      return { ok: false, error: `HTTP ${res.status}: ${b.slice(0, 200)}` };
     }
     const data = await res.json();
     // CometAPI: некоторые ошибки приходят с HTTP 200 внутри error-объекта
@@ -37,14 +43,17 @@ async function generateText(prompt, { apiKey, model, maxTokens = 220 } = {}) {
       return { ok: false, error: `API error: ${String(data.error.message ?? JSON.stringify(data.error)).slice(0, 200)}` };
     }
     const msg = data?.choices?.[0]?.message;
-    const text = String(msg?.content ?? '').trim()
-      // reasoning-модели кладут текст в reasoning_content, когда content пуст
-      || String(msg?.reasoning_content ?? '').trim();
+    // ТОЛЬКО content — reasoning_content это след размышлений, не ответ
+    const text = String(msg?.content ?? '').trim();
     if (!text) {
-      // Сырой ответ в лог — иначе «пустой ответ» не отладить
-      log.warn('LLM пустой ответ, сырье:', JSON.stringify(data).slice(0, 300));
+      log.warn('LLM пустой ответ, сырье:', JSON.stringify(data).slice(0, 400));
       const finish = data?.choices?.[0]?.finish_reason;
-      return { ok: false, error: `пустой ответ модели${finish ? ` (finish_reason: ${finish})` : ''}` };
+      const usage = data?.usage;
+      return {
+        ok: false,
+        error: `пустой ответ модели${finish ? ` (finish_reason: ${finish})` : ''}` +
+          (usage ? ` · токенов: вход ${usage.prompt_tokens}, выход ${usage.completion_tokens}` : ''),
+      };
     }
     return { ok: true, text };
   } catch (e) {
@@ -52,9 +61,25 @@ async function generateText(prompt, { apiKey, model, maxTokens = 220 } = {}) {
   }
 }
 
-/** Чистка ответа модели: убрать кавычки-обёртки и «Анекдот:»-префиксы. */
+/** Чистка ответа модели: убрать кавычки-обёртки, «Анекдот:»-префиксы и пролог
+ *  рассуждений (thinking-модели иногда просачивают planning в content). */
 function cleanJoke(text) {
   let t = String(text).trim();
+  // Просочившийся reasoning: мета-планирование на английском в начале.
+  // Анекдот обычно в кавычках после "Maybe joke:"/"Joke:" — берём последнюю
+  // крупную кавычную секцию целиком (включая вложенные апострофы).
+  if (/^[A-Za-z]/.test(t) && (t.includes('joke:') || t.includes('Joke:') || /We need|Let's /i.test(t.slice(0, 120)))) {
+    const idx = t.lastIndexOf('"');
+    if (idx > t.length * 0.2) {
+      const candidate = t.slice(idx + 1).trim();
+      if (candidate.length > 40) t = candidate;
+      else if (idx > 60) {
+        // анекдот начался на этой кавычке, но закрыт в конце: берём от неё до конца
+        const candidate2 = t.slice(idx + 1).trim();
+        t = candidate2.length > 20 ? candidate2 : t;
+      }
+    }
+  }
   t = t.replace(/^(анекдот|шутка)\s*[:—-]\s*/i, '');
   // снять обёртку в кавычках, если модель завернула целиком
   if (/^["«„]/.test(t) && /["»"]$/.test(t)) t = t.slice(1, -1).trim();
