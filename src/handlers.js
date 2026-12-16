@@ -345,19 +345,16 @@ function cmdJokes(ctx, chatId, userId) {
     return ctx.reply('🎭 Настройки анекдотов доступны только владельцу.', SEND_OPTS);
   }
   const j = store.getJokes();
-  const interval = j.randomJitter
-    ? `${j.intervalMin} мин ±50% (случайно)`
-    : `${j.intervalMin} мин`;
   const status = j.enabled ? '✅ включены' : '❌ выключены';
   const key = j.apiKey ? 'задан ✅' : 'НЕ задан (/setllmkey КЛЮЧ)';
   return ctx.reply(
     `<b>🎭 Анекдоты в игровой чат</b>\n\n` +
     `Статус: ${status}\n` +
     `От чьего имени: <b>${esc(j.persona)}</b>\n` +
-    `Интервал: ${interval}\n` +
+    `Интервал: случайно ${j.intervalMin}–${j.intervalMax} мин\n` +
     `Модель: <code>${esc(j.model)}</code> (CometAPI)\n` +
     `Ключ CometAPI: ${key}\n` +
-    `Промпт: <i>${esc(j.prompt).slice(0, 120)}${j.prompt.length > 120 ? '…' : ''}</i>\n\n` +
+    `Промпт: <i>${esc(j.prompt)}</i>\n\n` +
     `Анекдот приходит в игровой чат от имени ${esc(j.persona)} (tellraw). ` +
     `Нажмите кнопку настройки, затем пришлите значение текстом. Кнопка «Анекдот сейчас» — тестовый прогон.`,
     { ...SEND_OPTS, reply_markup: kbJokes(j) });
@@ -403,16 +400,28 @@ async function handleJokeDialog(ctx, chatId, userId, text) {
       store.saveJokes({ prompt: text });
       break;
     case 'interval': {
-      // форматы: "45" (мин), "2ч", "90м", "1ч30м"
-      const m = text.match(/^(?:(\d+)\s*ч)?\s*(?:(\d+)\s*м?)?$/i);
-      const hours = m ? Number(m[1] || 0) : 0;
-      const mins = m ? Number(m[2] || 0) : 0;
-      const total = hours * 60 + mins;
-      if (!total || total < 3 || total > 720) {
-        ctx.reply('Не понял интервал. Пришлите минуты (от 3) или часы: «45», «2ч», «1ч30м»:', SEND_OPTS);
+      // Парсер одной величины: "45" (мин), "2ч", "1ч30м" → минуты
+      const parseOne = (s) => {
+        const m = s.match(/^(?:(\d+)\s*ч)?\s*(?:(\d+)\s*м?)?$/i);
+        if (!m || (!m[1] && !m[2])) return null;
+        const total = Number(m[1] || 0) * 60 + Number(m[2] || 0);
+        return (total >= 1 && total <= 720) ? total : null;
+      };
+      // Диапазон: "20-90", "20–90", "20 90" или одна величина "45" (min=max)
+      const parts = text.split(/\s*(?:[-–—]|\s)\s*/).filter(Boolean);
+      const values = parts.map(parseOne);
+      if (values.some(v => v === null) || !values.length) {
+        ctx.reply('Не понял. Пришлите диапазон «20-90» или одно значение «45» (минуты или «2ч», «1ч30м»):', SEND_OPTS);
         return true;
       }
-      store.saveJokes({ intervalMin: total });
+      let lo = values[0];
+      let hi = values[1] ?? values[0];
+      if (lo > hi) [lo, hi] = [hi, lo];
+      if (lo < 1 || hi > 720) {
+        ctx.reply('Диапазон должен быть от 1 минуты до 12 часов. Пришлите ещё раз:', SEND_OPTS);
+        return true;
+      }
+      store.saveJokes({ intervalMin: lo, intervalMax: hi });
       break;
     }
     case 'model':
@@ -437,7 +446,7 @@ async function jokeAction(ctx, chatId, userId, text) {
     store.saveJokes({ enabled: !j.enabled });
     const now = store.getJokes();
     return ctx.reply(now.enabled
-      ? `✅ Анекдоты включены. Следующий — в течение ~${now.intervalMin} мин${now.randomJitter ? ' (случайно ±50%)' : ''}${now.apiKey ? '' : '\n⚠️ Но ключ CometAPI не задан: /setllmkey КЛЮЧ'}.`
+      ? `✅ Анекдоты включены. Следующий — случайно через ${now.intervalMin}–${now.intervalMax} мин${now.apiKey ? '' : '\n⚠️ Но ключ CometAPI не задан: /setllmkey КЛЮЧ'}.`
       : '❌ Анекдоты выключены.', { ...SEND_OPTS, reply_markup: kbJokes(now) });
   }
   if (text.startsWith('👤 От чьего имени')) {
@@ -447,12 +456,12 @@ async function jokeAction(ctx, chatId, userId, text) {
   }
   if (text === '📝 Промпт') {
     store.runtime.dialogs.set(chatId, { kind: 'joke', field: 'prompt' });
-    ctx.reply(`📝 Пришлите промпт для LLM (сейчас: «${j.prompt.slice(0, 80)}…»):`, SEND_OPTS);
+    ctx.reply(`📝 Пришлите промпт для LLM полностью (текущий: «${j.prompt}»):`, SEND_OPTS);
     return true;
   }
   if (text === '⏱ Интервал') {
     store.runtime.dialogs.set(chatId, { kind: 'joke', field: 'interval' });
-    ctx.reply(`⏱ Пришлите интервал в минутах или часах (сейчас: ${j.intervalMin} мин${j.randomJitter ? ' ±50%' : ''}). Примеры: 45, 2ч, 1ч30м:`, SEND_OPTS);
+    ctx.reply(`⏱ Пришлите диапазон для случайного интервала (сейчас: ${j.intervalMin}–${j.intervalMax} мин).\nПримеры: «20-90» (мин), «1-3» с «ч» — «1ч-3ч», одно значение «45» = всегда 45 мин:`, SEND_OPTS);
     return true;
   }
   if (text.startsWith('🤖 Модель')) {

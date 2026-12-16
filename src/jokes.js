@@ -83,10 +83,11 @@ async function sendJokeNow() {
 
 let timer = null;
 
-/** Интервал в минутах: средний интервал ±50% при включённой случайности. */
+/** Интервал в минутах: случайное значение между intervalMin и intervalMax. */
 function nextDelayMs(cfg) {
-  let minutes = Math.max(1, Number(cfg.intervalMin) || 45);
-  if (cfg.randomJitter) minutes *= 0.5 + Math.random();
+  const lo = Math.max(1, Math.min(Number(cfg.intervalMin) || 20, Number(cfg.intervalMax) || 90));
+  const hi = Math.max(lo, Number(cfg.intervalMax) || 90);
+  const minutes = lo + Math.random() * (hi - lo);
   return minutes * 60000;
 }
 
@@ -108,7 +109,7 @@ function rescheduleJokes() {
     try { await jokeTick(); } catch (e) { log.error('joke tick:', e?.message ?? e); }
     rescheduleJokes(); // цепочка: после каждого тика — новая случайная отсрочка
   }, delay);
-  log.info(`следующий анекдот через ~${Math.round(delay / 60000)} мин (интервал ${cfg.intervalMin} мин${cfg.randomJitter ? ' ±50%' : ''})`);
+  log.info(`следующий анекдот через ~${Math.round(delay / 60000)} мин (диапазон ${cfg.intervalMin}–${cfg.intervalMax} мин)`);
 }
 
 module.exports = { generateText, cleanJoke, buildTellraw, sendJokeNow, rescheduleJokes };

@@ -119,8 +119,8 @@ const DEFAULT_JOKES = {
   enabled: false,
   persona: 'Steve',            // от чьего имени пишутся анекдоты
   prompt: 'Расскажи один короткий смешной анекдот про Minecraft. Ответ — только текст анекдота, без кавычек и пояснений, на русском языке, до 200 символов.',
-  intervalMin: 45,             // средний интервал, минут
-  randomJitter: true,          // случайный интервал (±50%)
+  intervalMin: 20,             // минимальный интервал, минут
+  intervalMax: 90,             // максимальный интервал, минут
   model: 'deepseek-v4.1-flash',
   apiKey: '',                  // ключ CometAPI
 };
