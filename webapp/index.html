@@ -80,7 +80,13 @@ function svgPath(pts,max,color){
 
 function render(d){
   const L=d.last;
-  if(!L){ document.getElementById('st').textContent='нет данных'; return; }
+  if(!L){
+    // История ещё не накопилась (цикл мониторинга копит точки каждые 2 мин)
+    document.getElementById('st').textContent='прогрев…';
+    document.getElementById('st').className='state mid';
+    document.getElementById('upd').textContent='Первые данные появятся через 2–4 минуты после запуска бота';
+    return;
+  }
   const st=document.getElementById('st');
   st.textContent=ST[L.state]||L.state;
   st.className='state '+L.state;
@@ -122,7 +128,14 @@ function render(d){
 
 async function load(){
   try{
-    const r=await fetch('/api/metrics?initData='+encodeURIComponent(tg?.initData??''));
+    // Вне Telegram (открыто в браузере) initData пуст — сервер вернёт 401.
+    const isTelegram = !!(tg && tg.initData);
+    if(!isTelegram){
+      document.getElementById('st').textContent='вне Telegram';
+      document.getElementById('upd').textContent='Откройте панель через кнопку 🖥 Панель в боте';
+      return;
+    }
+    const r=await fetch('/api/metrics?initData='+encodeURIComponent(tg.initData));
     if(!r.ok) throw new Error('HTTP '+r.status);
     render(await r.json());
   }catch(e){

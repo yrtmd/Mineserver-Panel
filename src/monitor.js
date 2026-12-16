@@ -47,6 +47,8 @@ async function collectOnce() {
 }
 
 /** Полный тик: сбор + история + уведомления + ожидания команд. */
+let firstTickDone = false;
+
 async function monitorTick() {
   const res = await collectOnce();
   if (!res.ok) {
@@ -63,6 +65,10 @@ async function monitorTick() {
   if (query) checkPlayerEvents(query);
 
   store.pushMetricPoint(point);
+  if (!firstTickDone) {
+    firstTickDone = true;
+    log.info(`первый тик: state=${point.state}, cpu=${point.cpu}%, игроков=${point.players} — цикл мониторинга жив`);
+  }
   await checkCommandWaits();
 
   return point;
@@ -159,15 +165,24 @@ async function checkCommandWaits() {
   }
 }
 
-/** Отправка, глотающая ошибки (заблокирован бот и т.п.). */
+/** Отправка, глотающая ошибки (заблокирован бот и т.п.).
+ *  ВАЖНО: в node-telegram-bot-api v2 методы принимают ОДИН объект params:
+ *  api.sendMessage({ chat_id, text, ... }), а не (chatId, text, opts). */
 async function sendSafe(chatId, text) {
   try {
-    await api().sendMessage(chatId, text, {
+    await api().sendMessage({
+      chat_id: Number(chatId),
+      text,
       parse_mode: 'HTML',
       link_preview_options: { is_disabled: true },
     });
   } catch (e) {
-    log.warn(`send ${chatId} failed:`, e?.message ?? e);
+    // 403 = бот заблокирован пользователем — это норма, без стека
+    if (e?.message?.includes('403')) {
+      log.warn(`send ${chatId}: пользователь заблокировал бота`);
+    } else {
+      log.warn(`send ${chatId} failed:`, e?.message ?? e, '\n', e?.stack?.split('\n').slice(0, 4).join('\n'));
+    }
   }
 }
 
