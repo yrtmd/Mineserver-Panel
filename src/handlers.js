@@ -62,6 +62,19 @@ function allowed(userId) {
 function registerHandlers(bot) {
   const api = bot.api;
 
+  // ---------- меню-текст (виден даже при свёрнутой клавиатуре в веб-версии) ----------
+  const MENU_TEXT =
+    '<b>🖥 Меню</b>\n' +
+    '• 📊 Статус — состояние, CPU/RAM/диск, игроки\n' +
+    '• ⚡ Питание — старт / стоп / рестарт / kill / бэкап\n' +
+    '• 🌐 Сервисы — статус Pterohost\n' +
+    '• 🔔 Уведомления — вкл/выкл событий\n' +
+    '• ☰ Панель — графики (кнопка меню у поля ввода)\n\n' +
+    '<i>Кнопки под полем ввода: в веб-версии Telegram их нужно раскрыть иконкой клавиатуры ⌨️</i>';
+
+  const menuWithKb = (ctx, text = '👋 Главное меню:') =>
+    ctx.reply(`${text}\n\n${MENU_TEXT}`, { ...SEND_OPTS, reply_markup: KB.main });
+
   // ---------- /start ----------
   bot.command('start', async (ctx) => {
     const userId = ctx.from?.id;
@@ -79,7 +92,7 @@ function registerHandlers(bot) {
         { ...SEND_OPTS, reply_markup: KB.main });
     }
     if (!allowed(userId)) return;
-    return ctx.reply('👋 Главное меню:', { ...SEND_OPTS, reply_markup: KB.main });
+    return menuWithKb(ctx);
   });
 
   // ---------- все сообщения: команды и кнопки ----------
@@ -100,13 +113,28 @@ function registerHandlers(bot) {
       if (text.startsWith('/setkey ')) return await onSetKey(ctx, chatId, userId, text);
       if (text.startsWith('/allow ')) return await onAllow(ctx, chatId, userId, text);
       if (text === '/help') return showHelp(ctx);
-      if (text === '/menu' || text === BTN.MENU) return ctx.reply('Главное меню:', { ...SEND_OPTS, reply_markup: KB.main });
+      if (text === '/menu' || text === BTN.MENU) return menuWithKb(ctx);
 
       if (text === BTN.STATUS) return await cmdStatus(ctx, chatId);
-      if (text === BTN.POWER) return ctx.reply('Управление питанием:', { ...SEND_OPTS, reply_markup: KB.power });
+      if (text === BTN.POWER) {
+        return ctx.reply(
+          '<b>⚡ Питание</b>\n' +
+          '• ▶️ Старт — запуск сервера\n' +
+          '• 🔄 Рестарт — перезапуск\n' +
+          '• ⏹ Стоп — остановка\n' +
+          '• 💀 Kill — принудительное отключение\n' +
+          '• 💾 Бэкап — ручной бэкап (придёт размер и время)',
+          { ...SEND_OPTS, reply_markup: KB.power });
+      }
       if (text === BTN.SERVICES) return await cmdServices(ctx, chatId);
       if (text === BTN.NOTIFY) {
-        return ctx.reply('🔔 Уведомления (вкл/выкл кнопкой):', { ...SEND_OPTS, reply_markup: kbNotify(store.getNotify(chatId)) });
+        return ctx.reply(
+          '<b>🔔 Уведомления</b>\n' +
+          'Нажмите кнопку, чтобы включить (✅) или выключить (❌):\n' +
+          '• Старт/стоп сервера\n' +
+          '• Вход/выход игроков\n' +
+          '• Статус сервисов Pterohost',
+          { ...SEND_OPTS, reply_markup: kbNotify(store.getNotify(chatId)) });
       }
 
       if (text === BTN.START) return await doPower(ctx, chatId, 'start');
