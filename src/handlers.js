@@ -29,7 +29,7 @@ const KB = {
     keyboard: [
       [{ text: BTN.STATUS }, { text: BTN.POWER }],
       [{ text: BTN.SERVICES }, { text: BTN.NOTIFY }],
-      [{ text: BTN.PANEL, web_app: { url: process.env.WEBAPP_URL ?? 'https://example.com' } }],
+      [{ text: BTN.PANEL }],
     ],
     resize_keyboard: true,
   },
@@ -117,12 +117,27 @@ function registerHandlers(bot) {
       if (text === BTN.KILL) return await doPower(ctx, chatId, 'kill');
       if (text === BTN.BACKUP) return await doBackup(ctx, chatId);
 
+      if (text === BTN.PANEL) return await sendPanelButton(ctx);
+
       if (/^[✅❌]/.test(text)) return await toggleNotify(ctx, chatId, text);
 
       return ctx.reply('Не понял. Нажмите ⬅️ Меню или /help', { ...SEND_OPTS, reply_markup: KB.main });
     } catch (e) {
       log.error('message handler:', e?.message ?? e);
     }
+  });
+}
+
+/** Кнопка Панель: инлайн-кнопка web_app под сообщением — в отличие от
+ *  reply-кнопки гарантированно открывает Mini App С initData. */
+function sendPanelButton(ctx) {
+  const url = process.env.WEBAPP_URL;
+  if (!url) {
+    return ctx.reply('⚠️ Mini App не настроен: задайте env WEBAPP_URL (домен from bothost).', SEND_OPTS);
+  }
+  return ctx.reply('🖥 Панель с графиками — откройте кнопкой ниже:', {
+    ...SEND_OPTS,
+    reply_markup: { inline_keyboard: [[{ text: '🖥 Открыть панель', web_app: { url } }]] },
   });
 }
 
