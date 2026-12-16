@@ -178,8 +178,10 @@ function registerHandlers(bot) {
       if (text === BTN.KILL) return await doPower(ctx, chatId, 'kill');
       if (text === BTN.BACKUP) return await doBackup(ctx, chatId);
 
-      if (/^[✅❌]/.test(text)) return await toggleNotify(ctx, chatId, text);
+      // ВАЖНО: кнопки анекдотов проверяем ДО regex ✅/❌ — их toggle-кнопка
+      // («❌ Включить анекдоты») тоже начинается с этих символов.
       if (await jokeAction(ctx, chatId, userId, text)) return;
+      if (/^[✅❌]/.test(text)) return await toggleNotify(ctx, chatId, text);
 
       return ctx.reply('Не понял. Нажмите ⬅️ Меню или /help', { ...SEND_OPTS, reply_markup: KB.main });
     } catch (e) {
