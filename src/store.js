@@ -133,6 +133,7 @@ const runtime = {
   prevPlayers: null,     // последний список ников
   kumaMonitors: null,    // последняя сводка сервисов
   commandWaits: new Map(), // chatId -> { kind, startedAt }
+  accessRequests: new Map(), // userId -> ts последнего запроса доступа
 };
 
 const store = {

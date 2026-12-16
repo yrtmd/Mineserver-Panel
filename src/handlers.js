@@ -4,6 +4,7 @@
 const { config } = require('./config');
 const { store } = require('./store');
 const { getStats, getQuery, sendPower, sendCommand, readLogTail } = require('./ptero');
+const { sendSafe } = require('./monitor');
 const { pollStatusPage } = require('./kuma');
 const {
   STATE_RU, esc, fmtBytes, fmtUptime, round1, sparkline,
@@ -91,7 +92,31 @@ function registerHandlers(bot) {
         `Дать доступ другу: <code>/allow ID</code> (его ID узнает через /id)`,
         { ...SEND_OPTS, reply_markup: KB.main });
     }
-    if (!allowed(userId)) return;
+    if (!allowed(userId)) {
+      // Не владелец: подсказываем ему и просим доступа у владельца.
+      // (Молчаливый отказ сбивал: люди думали, что бот сломан.)
+      const name = [ctx.from?.first_name, ctx.from?.last_name].filter(Boolean).join(' ');
+      try {
+        await ctx.reply(
+          `👋 Это приватный бот управления сервером.\n` +
+          `У вас пока нет доступа.\n\n` +
+          `Ваш ID для владельца: <code>${userId}</code>\n` +
+          `Владелец может открыть его командой <code>/allow ${userId}</code>`);
+      } catch { /* не критично */ }
+      // Уведомляем владельца о запросе доступа (не чаще раза в час на юзера)
+      const rt = store.runtime;
+      const last = rt.accessRequests.get(userId) ?? 0;
+      if (Date.now() / 1000 - last > 3600) {
+        rt.accessRequests.set(userId, Date.now() / 1000);
+        const ownerId = store.getAllowedUsers()[0];
+        if (ownerId) {
+          sendSafe(ownerId,
+            `🔐 Пользователь <b>${esc(name || 'Без имени')}</b> (ID <code>${userId}</code>) просит доступ к боту.\n` +
+            `Открыть: <code>/allow ${userId}</code>`);
+        }
+      }
+      return;
+    }
     return menuWithKb(ctx);
   });
 
