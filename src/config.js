@@ -7,7 +7,8 @@ const config = {
   panel: {
     baseUrl: 'https://gcp.pterohost.com',
     // UUID сервера из URL панели: https://gcp.pterohost.com/server/<UUID>
-    serverId: 'PUT_YOUR_SERVER_UUID_HERE',
+    // Задаётся в env (SERVER_ID), чтобы не светить его в публичном репозитории
+    serverId: process.env.SERVER_ID || 'PUT_YOUR_SERVER_UUID_HERE',
   },
 
   // Статус-страница Pterohost (Uptime Kuma, открытый JSON)

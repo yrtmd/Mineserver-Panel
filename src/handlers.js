@@ -81,7 +81,7 @@ function registerHandlers(bot) {
         `👋 Бот управления сервером Minecraft.\n\nВы назначены <b>владельцем</b>.\n\n` +
         `Дальше:\n1. <code>/setkey КЛЮЧ</code> — API-ключ YourControl\n` +
         `(панель → Account → API → API Ключи)\n` +
-        `2. Проверьте UUID сервера в src/config.js → serverId\n\n` +
+        `2. Задайте env-переменную SERVER_ID (UUID из URL панели)\n\n` +
         `Дать доступ другу: <code>/allow ID</code> (его ID узнает через /id)`,
         { ...SEND_OPTS, reply_markup: KB.main });
     }
@@ -175,7 +175,7 @@ async function onSetKey(ctx, chatId, userId, text) {
   }
   return ctx.reply(
     `⚠️ Ключ сохранён, но проверка не удалась: ${esc(r.error ?? '—')}\n` +
-    `Проверьте serverId в src/config.js и права ключа.`, SEND_OPTS);
+    `Проверьте env SERVER_ID (UUID сервера) и права ключа.`, SEND_OPTS);
 }
 
 async function onAllow(ctx, chatId, userId, text) {
