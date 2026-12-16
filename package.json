@@ -1,0 +1,18 @@
+{
+  "name": "mineserver-bot",
+  "version": "1.0.0",
+  "description": "Telegram bot for Minecraft server management (YourControl/Pterohost) hosted on bothost.ru",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "node-cache": "^5.1.2",
+    "node-telegram-bot-api": "^2.5.0"
+  }
+}
