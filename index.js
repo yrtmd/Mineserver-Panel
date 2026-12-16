@@ -24,8 +24,10 @@ async function main() {
   // нужен в любом случае, чтобы bothost видел «живой» порт.
   createServer();
 
-  await bot.startPolling(); // long polling, авто-рестарт при сетевых сбоях
-  monitorLoop(bot);         // фоновый цикл, не ждём
+  // ВАЖНО: startPolling() резолвится только при ОСТАНОВКЕ бота — не await-ить,
+  // иначе monitorLoop никогда не выполнится (уведомления и история не работают).
+  bot.startPolling().catch(e => log.error('polling остановлен:', e?.message ?? e));
+  monitorLoop(); // фоновый цикл мониторинга (не ждём)
 
   log.info('Бот запущен');
 }
