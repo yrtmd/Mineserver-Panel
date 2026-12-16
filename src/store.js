@@ -113,6 +113,30 @@ function chatsWith(bit) {
     .map(([id]) => Number(id));
 }
 
+// ---------- анекдоты (LLM в игровой чат) ----------
+
+const DEFAULT_JOKES = {
+  enabled: false,
+  persona: 'Steve',            // от чьего имени пишутся анекдоты
+  prompt: 'Расскажи один короткий смешной анекдот про Minecraft. Ответ — только текст анекдота, без кавычек и пояснений, на русском языке, до 200 символов.',
+  intervalMin: 45,             // средний интервал, минут
+  randomJitter: true,          // случайный интервал (±50%)
+  model: 'deepseek-v4.1-flash',
+  apiKey: '',                  // ключ CometAPI
+};
+
+function getJokes() {
+  const s = getSettings();
+  return { ...DEFAULT_JOKES, ...(s.jokes ?? {}) };
+}
+
+function saveJokes(patch) {
+  saveSettings({ jokes: { ...getJokes(), ...patch } });
+  // перезапланировать следующий анекдот
+  const { rescheduleJokes } = require('./jokes.js');
+  if (typeof rescheduleJokes === 'function') rescheduleJokes();
+}
+
 // ---------- история метрик ----------
 
 function getHistory() {
@@ -134,6 +158,7 @@ const runtime = {
   kumaMonitors: null,    // последняя сводка сервисов
   commandWaits: new Map(), // chatId -> { kind, startedAt }
   accessRequests: new Map(), // userId -> ts последнего запроса доступа
+  dialogs: new Map(),      // chatId -> { kind, field } ввод настроек анекдотов
 };
 
 const store = {
@@ -141,6 +166,7 @@ const store = {
   isOwner, setOwner, getAllowedUsers, addAllowedUsers,
   getNotify, toggleNotify, chatsWith,
   getHistory, pushMetricPoint,
+  getJokes, saveJokes,
   runtime,
 };
 module.exports = { store };

@@ -16,6 +16,7 @@ const BTN = {
   POWER: '⚡ Питание',
   SERVICES: '🌐 Сервисы',
   NOTIFY: '🔔 Уведомления',
+  JOKES: '🎭 Анекдоты',
   START: '▶️ Старт',
   STOP: '⏹ Стоп',
   RESTART: '🔄 Рестарт',
@@ -29,6 +30,7 @@ const KB = {
     keyboard: [
       [{ text: BTN.STATUS }, { text: BTN.POWER }],
       [{ text: BTN.SERVICES }, { text: BTN.NOTIFY }],
+      [{ text: BTN.JOKES }],
     ],
     resize_keyboard: true,
   },
@@ -137,8 +139,15 @@ function registerHandlers(bot) {
     try {
       if (text.startsWith('/setkey ')) return await onSetKey(ctx, chatId, userId, text);
       if (text.startsWith('/allow ')) return await onAllow(ctx, chatId, userId, text);
+      if (text.startsWith('/setllmkey ')) return await onSetLlmKey(ctx, chatId, userId, text);
       if (text === '/help') return showHelp(ctx);
-      if (text === '/menu' || text === BTN.MENU) return menuWithKb(ctx);
+      if (text === '/menu' || text === BTN.MENU) {
+        store.runtime.dialogs.delete(chatId); // меню отменяет ввод настроек
+        return menuWithKb(ctx, '👋 Главное меню:');
+      }
+
+      // Диалог ввода настроек анекдотов (перехватывает следующее сообщение)
+      if (await handleJokeDialog(ctx, chatId, userId, text)) return;
 
       if (text === BTN.STATUS) return await cmdStatus(ctx, chatId);
       if (text === BTN.POWER) {
@@ -161,6 +170,7 @@ function registerHandlers(bot) {
           '• Статус сервисов Pterohost',
           { ...SEND_OPTS, reply_markup: kbNotify(store.getNotify(chatId)) });
       }
+      if (text === BTN.JOKES) return await cmdJokes(ctx, chatId, userId);
 
       if (text === BTN.START) return await doPower(ctx, chatId, 'start');
       if (text === BTN.RESTART) return await doPower(ctx, chatId, 'restart');
@@ -169,6 +179,7 @@ function registerHandlers(bot) {
       if (text === BTN.BACKUP) return await doBackup(ctx, chatId);
 
       if (/^[✅❌]/.test(text)) return await toggleNotify(ctx, chatId, text);
+      if (await jokeAction(ctx, chatId, userId, text)) return;
 
       return ctx.reply('Не понял. Нажмите ⬅️ Меню или /help', { ...SEND_OPTS, reply_markup: KB.main });
     } catch (e) {
@@ -203,6 +214,18 @@ async function onAllow(ctx, chatId, userId, text) {
   if (!parts.length) return ctx.reply('Укажите ID: <code>/allow 123456789</code>', SEND_OPTS);
   const merged = store.addAllowedUsers(parts);
   return ctx.reply(`✅ Доступ открыт для: ${merged.join(', ')}`, SEND_OPTS);
+}
+
+async function onSetLlmKey(ctx, chatId, userId, text) {
+  if (!store.isOwner(userId)) return;
+  const key = text.slice('/setllmkey '.length).trim();
+  if (key.length < 10) return ctx.reply('Ключ выглядит слишком коротким.');
+  store.saveJokes({ apiKey: key });
+  // удалим сообщение с ключом из чата
+  if (ctx.message) {
+    ctx.api.deleteMessage({ chat_id: chatId, message_id: ctx.message.message_id }).catch(() => {});
+  }
+  return ctx.reply('✅ Ключ CometAPI сохранён. Проверить: 🎭 Анекдоты → «🎲 Анекдот сейчас».', SEND_OPTS);
 }
 
 // ---------- статус (объединённый: состояние + ресурсы + спарклайны) ----------
@@ -299,13 +322,165 @@ async function toggleNotify(ctx, chatId, text) {
     { ...SEND_OPTS, reply_markup: kbNotify(notify) });
 }
 
+// ---------- анекдоты (LLM в игровой чат) ----------
+
+function kbJokes(j) {
+  return {
+    keyboard: [
+      [{ text: `${j.enabled ? '✅' : '❌'} Включить анекдоты` }],
+      [{ text: `👤 От чьего имени: ${j.persona}` }],
+      [{ text: '📝 Промпт' }, { text: '⏱ Интервал' }],
+      [{ text: `🤖 Модель: ${j.model}` }],
+      [{ text: '🎲 Анекдот сейчас' }],
+      [{ text: BTN.MENU }],
+    ],
+    resize_keyboard: true,
+  };
+}
+
+function cmdJokes(ctx, chatId, userId) {
+  if (!store.isOwner(userId)) {
+    return ctx.reply('🎭 Настройки анекдотов доступны только владельцу.', SEND_OPTS);
+  }
+  const j = store.getJokes();
+  const interval = j.randomJitter
+    ? `${j.intervalMin} мин ±50% (случайно)`
+    : `${j.intervalMin} мин`;
+  const status = j.enabled ? '✅ включены' : '❌ выключены';
+  const key = j.apiKey ? 'задан ✅' : 'НЕ задан (/setllmkey КЛЮЧ)';
+  return ctx.reply(
+    `<b>🎭 Анекдоты в игровой чат</b>\n\n` +
+    `Статус: ${status}\n` +
+    `От чьего имени: <b>${esc(j.persona)}</b>\n` +
+    `Интервал: ${interval}\n` +
+    `Модель: <code>${esc(j.model)}</code> (CometAPI)\n` +
+    `Ключ CometAPI: ${key}\n` +
+    `Промпт: <i>${esc(j.prompt).slice(0, 120)}${j.prompt.length > 120 ? '…' : ''}</i>\n\n` +
+    `Анекдот приходит в игровой чат от имени ${esc(j.persona)} (tellraw). ` +
+    `Нажмите кнопку настройки, затем пришлите значение текстом. Кнопка «Анекдот сейчас» — тестовый прогон.`,
+    { ...SEND_OPTS, reply_markup: kbJokes(j) });
+}
+
+/** Диалог ввода настроек: перехватывает следующее сообщение после нажатия кнопки. */
+async function handleJokeDialog(ctx, chatId, userId, text) {
+  const dialog = store.runtime.dialogs.get(chatId);
+  if (!dialog || dialog.kind !== 'joke') return false;
+  if (!store.isOwner(userId)) {
+    store.runtime.dialogs.delete(chatId);
+    return false;
+  }
+
+  // /menu и служебные отменяют диалог
+  if (text === '/menu' || text === BTN.MENU || text.startsWith('/')) {
+    store.runtime.dialogs.delete(chatId);
+    ctx.reply('Ввод отменён.', SEND_OPTS);
+    return true;
+  }
+
+  // Нажатия кнопок меню анекдотов НЕ должны попадать в поле ввода:
+  // отпускаем диалог (сброс) и даём обработать кнопку jokeAction.
+  if (/^(✅|❌|👤|📝|⏱|🤖|🎲)/.test(text)) {
+    store.runtime.dialogs.delete(chatId);
+    return false;
+  }
+
+  const j = store.getJokes();
+  switch (dialog.field) {
+    case 'persona':
+      if (text.length < 2 || text.length > 16) {
+        ctx.reply('Ник должен быть от 2 до 16 символов (латиница/цифры/_). Пришлите ещё раз:', SEND_OPTS);
+        return true;
+      }
+      store.saveJokes({ persona: text });
+      break;
+    case 'prompt':
+      if (text.length < 10) {
+        ctx.reply('Промпт слишком короткий (мин. 10 символов). Пришлите ещё раз:', SEND_OPTS);
+        return true;
+      }
+      store.saveJokes({ prompt: text });
+      break;
+    case 'interval': {
+      // форматы: "45" (мин), "2ч", "90м", "1ч30м"
+      const m = text.match(/^(?:(\d+)\s*ч)?\s*(?:(\d+)\s*м?)?$/i);
+      const hours = m ? Number(m[1] || 0) : 0;
+      const mins = m ? Number(m[2] || 0) : 0;
+      const total = hours * 60 + mins;
+      if (!total || total < 3 || total > 720) {
+        ctx.reply('Не понял интервал. Пришлите минуты (от 3) или часы: «45», «2ч», «1ч30м»:', SEND_OPTS);
+        return true;
+      }
+      store.saveJokes({ intervalMin: total });
+      break;
+    }
+    case 'model':
+      if (!/^[\w.\-]{3,64}$/.test(text)) {
+        ctx.reply('Название модели выглядит странно. Пришлите ещё раз (например deepseek-v4.1-flash):', SEND_OPTS);
+        return true;
+      }
+      store.saveJokes({ model: text });
+      break;
+  }
+  store.runtime.dialogs.delete(chatId);
+  ctx.reply('✅ Сохранено.', { ...SEND_OPTS, reply_markup: kbJokes(store.getJokes()) });
+  return true;
+}
+
+/** Кнопки меню анекдотов: настройка с диалогом или мгновенное действие. */
+async function jokeAction(ctx, chatId, userId, text) {
+  if (!store.isOwner(userId)) return false;
+  const j = store.getJokes();
+
+  if (text.includes('Включить анекдоты')) {
+    store.saveJokes({ enabled: !j.enabled });
+    const now = store.getJokes();
+    return ctx.reply(now.enabled
+      ? `✅ Анекдоты включены. Следующий — в течение ~${now.intervalMin} мин${now.randomJitter ? ' (случайно ±50%)' : ''}${now.apiKey ? '' : '\n⚠️ Но ключ CometAPI не задан: /setllmkey КЛЮЧ'}.`
+      : '❌ Анекдоты выключены.', { ...SEND_OPTS, reply_markup: kbJokes(now) });
+  }
+  if (text.startsWith('👤 От чьего имени')) {
+    store.runtime.dialogs.set(chatId, { kind: 'joke', field: 'persona' });
+    ctx.reply(`👤 Пришлите ник, от которого будут приходить анекдоты (сейчас: ${j.persona}):`, SEND_OPTS);
+    return true;
+  }
+  if (text === '📝 Промпт') {
+    store.runtime.dialogs.set(chatId, { kind: 'joke', field: 'prompt' });
+    ctx.reply(`📝 Пришлите промпт для LLM (сейчас: «${j.prompt.slice(0, 80)}…»):`, SEND_OPTS);
+    return true;
+  }
+  if (text === '⏱ Интервал') {
+    store.runtime.dialogs.set(chatId, { kind: 'joke', field: 'interval' });
+    ctx.reply(`⏱ Пришлите интервал в минутах или часах (сейчас: ${j.intervalMin} мин${j.randomJitter ? ' ±50%' : ''}). Примеры: 45, 2ч, 1ч30м:`, SEND_OPTS);
+    return true;
+  }
+  if (text.startsWith('🤖 Модель')) {
+    store.runtime.dialogs.set(chatId, { kind: 'joke', field: 'model' });
+    ctx.reply(`🤖 Пришлите название модели CometAPI (сейчас: ${j.model}):`, SEND_OPTS);
+    return true;
+  }
+  if (text === '🎲 Анекдот сейчас') {
+    ctx.reply('🎲 Генерирую анекдот…', SEND_OPTS);
+    const { sendJokeNow } = require('./jokes.js');
+    const r = await sendJokeNow();
+    if (r.ok) {
+      return ctx.reply(`🎲 В игровой чат отправлено:\n\n<i>${esc(r.joke)}</i>`, SEND_OPTS);
+    }
+    let hint = '';
+    if (r.error.includes('сервер не запущен')) hint = '\n(сервер должен быть запущен)';
+    if (r.error.includes('NO_KEY') || r.error.includes('/setllmkey')) hint = '\nЗадайте ключ: /setllmkey КЛЮЧ';
+    return ctx.reply(`⚠️ Не получилось: ${esc(r.error)}${hint}${r.joke ? `\n\nСгенерированный текст (не отправлен):\n<i>${esc(r.joke)}</i>` : ''}`, SEND_OPTS);
+  }
+  return false;
+}
+
 // ---------- прочее ----------
 
 function showHelp(ctx) {
   return ctx.reply(
     '<b>Команды</b>\n/start — регистрация и меню\n/id — мой ID\n/menu — меню\n\n' +
-    '<b>Для владельца</b>\n/setkey КЛЮЧ — API-ключ YourControl\n/allow ID — дать доступ\n\n' +
-    'Кнопки: 📊 Статус, ⚡ Питание, 🌐 Сервисы, 🔔 Уведомления. Панель с графиками — кнопка меню ☰', SEND_OPTS);
+    '<b>Для владельца</b>\n/setkey КЛЮЧ — API-ключ YourControl\n/allow ID — дать доступ\n' +
+    '/setllmkey КЛЮЧ — ключ CometAPI (анекдоты)\n\n' +
+    'Кнопки: 📊 Статус, ⚡ Питание, 🌐 Сервисы, 🔔 Уведомления, 🎭 Анекдоты. Панель — кнопка меню ☰', SEND_OPTS);
 }
 
 function apiError(ctx, r) {

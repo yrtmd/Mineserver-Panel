@@ -7,6 +7,7 @@ const { createBot } = require('./src/bot');
 const { monitorLoop } = require('./src/monitor');
 const { registerHandlers } = require('./src/handlers');
 const { createServer } = require('./src/web');
+const { rescheduleJokes } = require('./src/jokes');
 const { log } = require('./src/log');
 
 async function main() {
@@ -27,7 +28,8 @@ async function main() {
   // ВАЖНО: startPolling() резолвится только при ОСТАНОВКЕ бота — не await-ить,
   // иначе monitorLoop никогда не выполнится (уведомления и история не работают).
   bot.startPolling().catch(e => log.error('polling остановлен:', e?.message ?? e));
-  monitorLoop(); // фоновый цикл мониторинга (не ждём)
+  monitorLoop();        // фоновый цикл мониторинга (не ждём)
+  rescheduleJokes();    // планировщик анекдотов
 
   log.info('Бот запущен');
 }

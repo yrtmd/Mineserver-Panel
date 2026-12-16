@@ -1,0 +1,114 @@
+/**
+ * Генерация анекдотов через CometAPI (OpenAI-совместимый API).
+ * Модель по умолчанию: deepseek-v4.1-flash ($0.12/1М вход, $0.16/1М выход —
+ * один анекдот ≈ $0.00004).
+ */
+const { config } = require('./config');
+const { store } = require('./store');
+const { log } = require('./log');
+
+const BASE = 'https://api.cometapi.com/v1';
+
+/** Запрос к LLM. Возвращает текст или null. Никогда не бросает. */
+async function generateText(prompt, { apiKey, model, maxTokens = 220 } = {}) {
+  if (!apiKey) return { ok: false, error: 'NO_KEY' };
+  try {
+    const res = await fetch(`${BASE}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: model || 'deepseek-v4.1-flash',
+        messages: [{ role: 'user', content: prompt }],
+        max_tokens: maxTokens,
+        temperature: 1.1,
+      }),
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      return { ok: false, error: `HTTP ${res.status}: ${body.slice(0, 150)}` };
+    }
+    const data = await res.json();
+    const text = data?.choices?.[0]?.message?.content?.trim();
+    if (!text) return { ok: false, error: 'пустой ответ модели' };
+    return { ok: true, text };
+  } catch (e) {
+    return { ok: false, error: e?.message ?? String(e) };
+  }
+}
+
+/** Чистка ответа модели: убрать кавычки-обёртки и «Анекдот:»-префиксы. */
+function cleanJoke(text) {
+  let t = String(text).trim();
+  t = t.replace(/^(анекдот|шутка)\s*[:—-]\s*/i, '');
+  // снять обёртку в кавычках, если модель завернула целиком
+  if (/^["«„]/.test(t) && /["»"]$/.test(t)) t = t.slice(1, -1).trim();
+  return t.slice(0, 500);
+}
+
+/** Команда tellraw для вывода текста от имени игрока (формат vanilla). */
+function buildTellraw(persona, text) {
+  return `tellraw @a ${JSON.stringify({ translate: 'chat.type.text', with: [String(persona), String(text)] })}`;
+}
+
+/** Сгенерировать и отправить анекдот. Возвращает { ok, joke?, error? }. */
+async function sendJokeNow() {
+  const cfg = store.getJokes();
+  if (!cfg.enabled) return { ok: false, error: 'анекдоты выключены' };
+  if (!cfg.apiKey) return { ok: false, error: 'не задан ключ CometAPI (/setllmkey КЛЮЧ)' };
+
+  const gen = await generateText(cfg.prompt, { apiKey: cfg.apiKey, model: cfg.model });
+  if (!gen.ok) return { ok: false, error: gen.error };
+  const joke = cleanJoke(gen.text);
+  if (!joke) return { ok: false, error: 'модель вернула пустоту после чистки' };
+
+  const { sendCommand, getStats } = require('./ptero');
+  const st = await getStats();
+  if (!st.ok) return { ok: false, error: `сервер недоступен: ${st.error}` };
+  if (st.stats.state !== 'running') {
+    return { ok: false, error: 'сервер не запущен — tellraw некуда слать', joke };
+  }
+  const cmd = buildTellraw(cfg.persona, joke);
+  const r = await sendCommand(cmd);
+  if (r.status === 424) return { ok: false, error: 'сервер не запущен', joke };
+  if (!r.ok) return { ok: false, error: r.error, joke };
+  log.info(`joke sent (${cfg.model}, ${joke.length} симв)`);
+  return { ok: true, joke };
+}
+
+// ---------- планировщик ----------
+
+let timer = null;
+
+/** Интервал в минутах: средний интервал ±50% при включённой случайности. */
+function nextDelayMs(cfg) {
+  let minutes = Math.max(1, Number(cfg.intervalMin) || 45);
+  if (cfg.randomJitter) minutes *= 0.5 + Math.random();
+  return minutes * 60000;
+}
+
+async function jokeTick() {
+  const cfg = store.getJokes();
+  if (!cfg.enabled) return; // выключено — просто ждём дальше
+  const r = await sendJokeNow();
+  if (!r.ok && r.error !== 'сервер не запущен') {
+    log.warn('joke tick failed:', r.error);
+  }
+}
+
+/** Запланировать следующий тик (вызывается при старте и при смене настроек). */
+function rescheduleJokes() {
+  if (timer) clearTimeout(timer);
+  const cfg = store.getJokes();
+  const delay = nextDelayMs(cfg);
+  timer = setTimeout(async () => {
+    try { await jokeTick(); } catch (e) { log.error('joke tick:', e?.message ?? e); }
+    rescheduleJokes(); // цепочка: после каждого тика — новая случайная отсрочка
+  }, delay);
+  log.info(`следующий анекдот через ~${Math.round(delay / 60000)} мин (интервал ${cfg.intervalMin} мин${cfg.randomJitter ? ' ±50%' : ''})`);
+}
+
+module.exports = { generateText, cleanJoke, buildTellraw, sendJokeNow, rescheduleJokes };
