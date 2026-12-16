@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Панель сервера</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:12px 14px 24px; font:14px -apple-system,'Segoe UI',Roboto,sans-serif;
+         background:var(--tg-theme-bg-color,#17212b); color:var(--tg-theme-text-color,#dbe4ee); }
+  h1 { font-size:17px; margin:4px 0 12px; }
+  .state { font-weight:600; padding:2px 10px; border-radius:12px; font-size:13px; }
+  .running { background:rgba(76,209,55,.15); color:#4cd137; }
+  .offline { background:rgba(232,65,24,.15); color:#e84118; }
+  .starting, .stopping { background:rgba(251,197,49,.15); color:#fbc531; }
+  .cards { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:14px; }
+  .card { background:var(--tg-theme-secondary-bg-color,#1f2c38); border-radius:12px; padding:10px 12px; }
+  .card .k { font-size:11px; color:var(--tg-theme-hint-color,#8fa3b8); }
+  .card .v { font-size:17px; font-weight:600; margin-top:2px; font-variant-numeric:tabular-nums; }
+  .card .s { font-size:11px; color:var(--tg-theme-hint-color,#8fa3b8); }
+  .chart-box { background:var(--tg-theme-secondary-bg-color,#1f2c38); border-radius:12px; padding:10px 12px; margin-bottom:10px; }
+  .chart-box .lbl { font-size:11px; color:var(--tg-theme-hint-color,#8fa3b8); margin-bottom:4px;
+                    display:flex; justify-content:space-between; }
+  svg { width:100%; height:64px; display:block; }
+  .players { margin-top:6px; font-size:13px; color:var(--tg-theme-hint-color,#8fa3b8); }
+  .services { margin-top:14px; }
+  .services h2 { font-size:13px; color:var(--tg-theme-hint-color,#8fa3b8); margin:0 0 6px; }
+  .svc { display:flex; align-items:center; gap:8px; padding:6px 0; font-size:13px; }
+  .dot { width:9px; height:9px; border-radius:50%; background:#666; flex:none; }
+  .dot.ok { background:#4cd137; } .dot.bad { background:#e84118; }
+  .muted { color:var(--tg-theme-hint-color,#8fa3b8); }
+  .updated { text-align:center; font-size:11px; color:var(--tg-theme-hint-color,#8fa3b8); margin-top:12px; }
+</style>
+</head>
+<body>
+<h1>🖥 Сервер Minecraft <span class="state" id="st">…</span></h1>
+
+<div class="cards">
+  <div class="card"><div class="k">CPU</div><div class="v" id="cpu">—</div><div class="s" id="cpuS"></div></div>
+  <div class="card"><div class="k">RAM</div><div class="v" id="ram">—</div><div class="s" id="ramS"></div></div>
+  <div class="card"><div class="k">Диск</div><div class="v" id="disk">—</div><div class="s" id="diskS"></div></div>
+  <div class="card"><div class="k">Аптайм</div><div class="v" id="up">—</div><div class="s" id="plS"></div></div>
+</div>
+
+<div class="chart-box"><div class="lbl"><span>CPU, %</span><span id="cpuRange"></span></div><svg id="g1" viewBox="0 0 100 32" preserveAspectRatio="none"></svg></div>
+<div class="chart-box"><div class="lbl"><span>RAM, %</span></div><svg id="g2" viewBox="0 0 100 32" preserveAspectRatio="none"></svg></div>
+<div class="chart-box"><div class="lbl"><span>Игроки</span></div><svg id="g3" viewBox="0 0 100 32" preserveAspectRatio="none"></svg>
+  <div class="players" id="players"></div></div>
+
+<div class="services">
+  <h2>Сервисы Pterohost</h2>
+  <div id="svc" class="muted">загрузка…</div>
+</div>
+
+<div class="updated" id="upd"></div>
+
+<script>
+const tg = window.Telegram?.WebApp;
+tg?.ready(); tg?.expand();
+
+function fmtB(b){if(!b||b<=0)return'0 B';const u=['B','KB','MB','GB','TB'];let i=0,v=b;
+ while(v>=1024&&i<4){v/=1024;i++;}return(v>=100?Math.round(v):v.toFixed(1))+' '+u[i];}
+function fmtU(s){if(!s)return'—';const d=(s/86400)|0,h=((s%86400)/3600)|0,m=((s%3600)/60)|0;
+ const o=[];if(d)o.push(d+'д');if(h)o.push(h+'ч');if(m||!o.length)o.push(m+'мин');return o.join(' ');}
+const ST={running:'запущен',offline:'остановлен',starting:'запускается',stopping:'останавливается'};
+
+function svgPath(pts,max,color){
+  const n=pts.length; if(n<2) return '';
+  let line='',area='M0 32 ';
+  for(let i=0;i<n;i++){
+    const x=(i/(n-1))*100, y=30-(Math.min(pts[i],max)/max)*28;
+    line+=(i?'L':'M')+x.toFixed(2)+' '+y.toFixed(2);
+    area+='L'+x.toFixed(2)+' '+y.toFixed(2)+' ';
+  }
+  area+='L100 32 Z';
+  return `<path d="${area}" fill="${color}" opacity="0.12"/><path d="${line}" fill="none" stroke="${color}" stroke-width="1.4" vector-effect="non-scaling-stroke"/>`;
+}
+
+function render(d){
+  const L=d.last;
+  if(!L){ document.getElementById('st').textContent='нет данных'; return; }
+  const st=document.getElementById('st');
+  st.textContent=ST[L.state]||L.state;
+  st.className='state '+L.state;
+
+  document.getElementById('cpu').textContent=(L.cpu??0).toFixed(1)+'%';
+  document.getElementById('cpuS').textContent='';
+  const memPct=L.memLimit?Math.round(L.memUsed/L.memLimit*100):0;
+  document.getElementById('ram').textContent=memPct+'%';
+  document.getElementById('ramS').textContent=fmtB(L.memUsed)+' / '+(L.memLimit?fmtB(L.memLimit):'?');
+  const diskPct=L.diskLimit?Math.round(L.diskUsed/L.diskLimit*100):0;
+  document.getElementById('disk').textContent=diskPct+'%';
+  document.getElementById('diskS').textContent=fmtB(L.diskUsed??0)+' / '+(L.diskLimit?fmtB(L.diskLimit):'?');
+  document.getElementById('up').textContent=fmtU(L.uptime);
+  document.getElementById('plS').textContent=L.players+' из '+(L.maxPlayers||'?');
+
+  const pts=d.points||[];
+  const cpu=[],ram=[],pl=[];
+  for(const p of pts){cpu.push(p.cpu??0);ram.push(p.memPct??0);pl.push(p.players??0);}
+  document.getElementById('g1').innerHTML=svgPath(cpu,100,'#2f9ce0');
+  document.getElementById('g2').innerHTML=svgPath(ram,100,'#a55eea');
+  document.getElementById('g3').innerHTML=svgPath(pl,Math.max(10,...pl,1),'#4cd137');
+  if(pts.length>1){
+    const t0=new Date(pts[0].t*1000), t1=new Date(pts.at(-1).t*1000);
+    const f=t=>t.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});
+    document.getElementById('cpuRange').textContent=f(t0)+' — '+f(t1);
+  }
+  document.getElementById('players').textContent=
+    pts.length? `сейчас: ${L.players}, максимум за период: ${Math.max(...pl)}` : '';
+
+  const svc=document.getElementById('svc');
+  if(d.services?.length){
+    svc.innerHTML=d.services.map(s=>
+      `<div class="svc"><span class="dot ${s.ok?'ok':(s.ok===false?'bad':'')}"></span>`+
+      `${s.name}${s.ping!=null?` · ${s.ping} мс`:''}${s.up24!=null?` · аптайм ${s.up24}%`:''}</div>`).join('');
+  } else svc.textContent='нет данных';
+
+  document.getElementById('upd').textContent='обновлено '+new Date(d.at*1000).toLocaleTimeString('ru-RU');
+}
+
+async function load(){
+  try{
+    const r=await fetch('/api/metrics?initData='+encodeURIComponent(tg?.initData??''));
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    render(await r.json());
+  }catch(e){
+    document.getElementById('st').textContent='ошибка';
+    document.getElementById('upd').textContent=String(e.message||e);
+  }
+}
+load();
+setInterval(load, 60000); // автообновление раз в минуту
+</script>
+</body>
+</html>

@@ -6,6 +6,7 @@ require('dotenv').config();
 const { createBot } = require('./src/bot');
 const { monitorLoop } = require('./src/monitor');
 const { registerHandlers } = require('./src/handlers');
+const { createServer } = require('./src/web');
 const { log } = require('./src/log');
 
 async function main() {
@@ -17,6 +18,11 @@ async function main() {
 
   const bot = createBot(token);
   registerHandlers(bot);
+
+  // HTTP-сервер для Mini App (графики). Если WEBAPP_URL не задан —
+  // кнопка Панель всё равно появится, но откроется заглушка; сервер
+  // нужен в любом случае, чтобы bothost видел «живой» порт.
+  createServer();
 
   await bot.startPolling(); // long polling, авто-рестарт при сетевых сбоях
   monitorLoop(bot);         // фоновый цикл, не ждём

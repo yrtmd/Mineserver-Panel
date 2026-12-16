@@ -71,18 +71,22 @@ function parseSparkTps(text) {
   };
 }
 
-/** Парсинг сообщения SimpleBackups об успешном бэкапе. */
+/** Парсинг сообщения SimpleBackups об успешном бэкапе.
+ *  Реальный формат (проверено на логе Pterohost):
+ *  "Backup completed in 10.966s (286.5 MB | 5.6 GB)" — новый файл | все бэкапы. */
 function parseBackupResult(text) {
   if (!text) return null;
   const okMatch = text.match(/backup (?:finished|complete[sd]?|created)/i)
     || text.match(/(бэкап|резервн\w+ копи\w+).*(заверш|готов|создан)/i);
   if (!okMatch) return null;
-  const sizeMatch = text.match(/([\d.]+)\s*(KB|MB|GB|B)/i);
-  const timeMatch = text.match(/(?:finished in|took)\s*([\d.]+)\s*(ms|s|sec|seconds)?/i)
-    || text.match(/([\d.]+)\s*(?:сек|seconds?)/i);
+  // Берём ПОСЛЕДНЕЕ совпадение — самая свежая строка бэкапа в хвосте лога
+  const sizeMatches = [...text.matchAll(/in [\d.]+s \(([\d.]+) (KB|MB|GB|B)/gi)];
+  const sizeMatch = sizeMatches[sizeMatches.length - 1];
+  const timeMatches = [...text.matchAll(/(?:finished in|completed in|took)\s*([\d.]+)\s*(ms|s|sec|seconds)?/gi)];
+  const timeMatch = timeMatches[timeMatches.length - 1];
   return {
     size: sizeMatch ? `${sizeMatch[1]} ${sizeMatch[2].toUpperCase()}` : null,
-    took: timeMatch ? `${timeMatch[1]}${timeMatch[2] ? ' ' + timeMatch[2] : ' сек'}` : null,
+    took: timeMatch ? `${timeMatch[1]}${timeMatch[2] === 's' ? ' сек' : ' ' + (timeMatch[2] ?? 'сек')}` : null,
   };
 }
 

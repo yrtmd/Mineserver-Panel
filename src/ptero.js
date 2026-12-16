@@ -55,6 +55,13 @@ function num(v) {
   return Number.isFinite(n) ? n : 0;
 }
 
+/** Защита от расхождения единиц: developer-API отдаёт сек, /resources — мс. */
+function normalizeUptime(v) {
+  let u = num(v);
+  if (u > 1e10) u = Math.round(u / 1000); // > 1e10 сек = сотни тысяч лет → это мс
+  return u;
+}
+
 function mapStats(d) {
   return {
     cpu: num(d.cpu),
@@ -64,9 +71,36 @@ function mapStats(d) {
     diskLimit: num(d.disk?.limit),
     rx: num(d.network?.rx_bytes),
     tx: num(d.network?.tx_bytes),
-    uptimeSec: num(d.uptime),
+    uptimeSec: normalizeUptime(d.uptime),
     state: d.state ?? 'unknown',
   };
+}
+
+/**
+ * Лимиты сервера (RAM/диск) в /resources отсутствуют — берём из /api/client
+ * (attributes.limits: memory и disk в МБ). Кэшируем на сутки.
+ */
+let limitsCache = { at: 0, data: null };
+
+async function getLimits() {
+  if (limitsCache.data && Date.now() - limitsCache.at < 24 * 3600 * 1000) {
+    return limitsCache.data;
+  }
+  const r = await request('GET', '/api/client');
+  if (!r.ok) return null;
+  const servers = r.data?.data ?? [];
+  const mine = servers.find(s => (s.attributes?.identifier ?? s.attributes?.uuid) === panel.serverId)
+    ?? servers[0];
+  if (!mine?.attributes?.limits) return null;
+  const l = mine.attributes.limits;
+  const data = {
+    memLimit: num(l.memory) * 1024 * 1024,   // МБ → байты
+    diskLimit: num(l.disk) * 1024 * 1024,
+    cpuLimit: num(l.cpu),                     // % (100 = одно ядро)
+    swapLimit: num(l.swap) * 1024 * 1024,
+  };
+  limitsCache = { at: Date.now(), data };
+  return data;
 }
 
 /**
@@ -89,19 +123,32 @@ async function getStats() {
   return getResources();
 }
 
-/** Стандартный Pterodactyl /resources. */
+/** Стандартный Pterodactyl /resources.
+ *  Особенности формата Pterohost (проверено живым запросом):
+ *   - uptime в МИЛЛИСЕКУНДАХ → делим на 1000;
+ *   - network_rx/tx — суммарный счётчик интерфейса ноды (не сессии);
+ *   - лимиты памяти/диска не отдаются → добираем из /api/client (getLimits). */
 async function getResources() {
   const alt = await request('GET', `/api/client/servers/${panel.serverId}/resources`);
   if (!alt.ok) return alt;
   const a = alt.data?.attributes ?? {};
-  return { ...alt, stats: mapStats({
-    cpu: a.resources?.cpu_absolute,
-    memory: { current: a.resources?.memory_bytes, limit: a.resources?.memory_limit_bytes },
-    disk: { current: a.resources?.disk_bytes, limit: a.resources?.disk_limit_bytes },
-    network: { rx_bytes: a.resources?.network_rx_bytes, tx_bytes: a.resources?.network_tx_bytes },
-    uptime: a.resources?.uptime,
-    state: a.current_state,
-  }) };
+  const r = a.resources ?? {};
+  const stats = {
+    cpu: num(r.cpu_absolute),
+    memUsed: num(r.memory_bytes),
+    memLimit: 0,
+    diskUsed: num(r.disk_bytes),
+    diskLimit: 0,
+    networkTotal: { rx: num(r.network_rx_bytes), tx: num(r.network_tx_bytes) },
+    uptimeSec: Math.round(num(r.uptime) / 1000), // мс → сек
+    state: a.current_state ?? 'unknown',
+  };
+  const limits = await getLimits();
+  if (limits) {
+    stats.memLimit = limits.memLimit;
+    stats.diskLimit = limits.diskLimit;
+  }
+  return { ...alt, stats };
 }
 
 /**
@@ -164,13 +211,15 @@ function sendCommand(command) {
   return request('POST', `/api/client/servers/${panel.serverId}/command`, { command });
 }
 
-/** Хвост файла лога. */
-async function readLogTail() {
+/** Хвост файла лога. При withOffset возвращаем ещё и полный размер,
+ *  чтобы вызывающий код мог отрезать «новые» строки после запуска команды. */
+async function readLogTail({ withOffset = false } = {}) {
   const p = encodeURIComponent(config.log.file);
   const r = await request('GET', `/api/client/servers/${panel.serverId}/files/contents?file=${p}`);
   if (!r.ok) return r;
-  const text = typeof r.data === 'string' ? r.data : '';
-  return { ...r, text: text.length > config.log.tailBytes ? text.slice(-config.log.tailBytes) : text };
+  const full = typeof r.data === 'string' ? r.data : '';
+  const text = full.length > config.log.tailBytes ? full.slice(-config.log.tailBytes) : full;
+  return { ...r, text, ...(withOffset ? { totalLength: full.length } : {}) };
 }
 
 module.exports = { getStats, getQuery, sendPower, sendCommand, readLogTail };

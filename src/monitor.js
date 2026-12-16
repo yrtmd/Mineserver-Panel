@@ -7,7 +7,6 @@ const { config } = require('./config');
 const { store } = require('./store');
 const { getStats, getQuery } = require('./ptero');
 const { STATE_RU, esc } = require('./fmt');
-const { widgetDataFrom } = require('./widget');
 const { log } = require('./log');
 
 let apiClient = null;
@@ -47,7 +46,7 @@ async function collectOnce() {
   return { ok: true, point, stats: st, query };
 }
 
-/** Полный тик: сбор + история + уведомления + виджеты + ожидания команд. */
+/** Полный тик: сбор + история + уведомления + ожидания команд. */
 async function monitorTick() {
   const res = await collectOnce();
   if (!res.ok) {
@@ -61,7 +60,6 @@ async function monitorTick() {
   if (query) checkPlayerEvents(query);
 
   await checkCommandWaits();
-  await refreshWidgets();
 
   return point;
 }
@@ -107,20 +105,28 @@ async function checkCommandWaits() {
       sendSafe(chatId, `⌛️ Не дождался вывода (${wait.kind}) за 10 минут. Проверьте консоль в панели.`);
       continue;
     }
-    const lr = await readLogTail();
+    const lr = await readLogTail({ withOffset: true });
     if (!lr.ok) continue;
 
+    // Только строки, появившиеся ПОСЛЕ запуска команды (иначе найдём
+    // результат прошлого бэкапа/TPS в старом хвосте лога).
+    let newText = lr.text;
+    if (wait.logOffset && lr.totalLength > wait.logOffset) {
+      const cut = lr.text.length - (lr.totalLength - wait.logOffset);
+      newText = cut > 0 ? lr.text.slice(cut) : lr.text;
+    }
+
     if (wait.kind === 'backup') {
-      const b = parseBackupResult(lr.text);
+      const b = parseBackupResult(newText);
       if (b) {
         store.runtime.commandWaits.delete(chatId);
         const lines = ['💾 <b>Бэкап завершён</b>'];
-        if (b.size) lines.push(`Размер: <b>${e2(b.size)}</b>`);
+        if (b.size) lines.push(`Размер нового бэкапа: <b>${e2(b.size)}</b>`);
         if (b.took) lines.push(`Время: ${e2(b.took)}`);
         sendSafe(chatId, lines.join('\n'));
       }
     } else if (wait.kind === 'tps') {
-      const t = parseSparkTps(lr.text);
+      const t = parseSparkTps(newText);
       if (t) {
         store.runtime.commandWaits.delete(chatId);
         const lines = ['🧮 <b>TPS сервера</b>'];
@@ -128,22 +134,6 @@ async function checkCommandWaits() {
         if (t.ms != null) lines.push(`Средний тик: ${t.ms} мс`);
         sendSafe(chatId, lines.join('\n'));
       }
-    }
-  }
-}
-
-/** Обновить chat_data виджетов свежими данными. */
-async function refreshWidgets() {
-  const widgets = store.getWidgets();
-  if (!Object.keys(widgets).length) return;
-  const hist = store.getHistory();
-  const data = widgetDataFrom(hist, hist.at(-1) ?? null, null);
-  for (const [chatId, w] of Object.entries(widgets)) {
-    try {
-      await api().editMessageWidgetData({ chat_id: Number(chatId), message_id: w.messageId, chat_data: data });
-    } catch (e) {
-      const m = String(e?.message ?? e);
-      if (!m.includes('not modified')) log.warn(`widget ${chatId}:`, m);
     }
   }
 }

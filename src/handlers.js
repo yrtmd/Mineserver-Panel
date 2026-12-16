@@ -3,36 +3,33 @@
  */
 const { config } = require('./config');
 const { store } = require('./store');
-const { getStats, getQuery, sendPower, sendCommand } = require('./ptero');
-const { collectOnce } = require('./monitor');
+const { getStats, getQuery, sendPower, sendCommand, readLogTail } = require('./ptero');
 const { pollStatusPage } = require('./kuma');
 const {
-  STATE_RU, esc, fmtBytes, fmtUptime, resourceLines, sparkline,
+  STATE_RU, esc, fmtBytes, fmtUptime, round1, sparkline,
 } = require('./fmt');
-const { widgetHtml, widgetDataFrom } = require('./widget');
 const { log } = require('./log');
 
 const BTN = {
   STATUS: '📊 Статус',
-  MONITOR: '📈 Мониторинг',
+  PANEL: '🖥 Панель',
   POWER: '⚡ Питание',
   SERVICES: '🌐 Сервисы',
-  SETTINGS: '⚙️ Настройки',
+  NOTIFY: '🔔 Уведомления',
   START: '▶️ Старт',
   STOP: '⏹ Стоп',
   RESTART: '🔄 Рестарт',
   KILL: '💀 Kill',
   BACKUP: '💾 Бэкап',
-  WIDGET: '🖥 Виджет',
   MENU: '⬅️ Меню',
 };
 
 const KB = {
   main: {
     keyboard: [
-      [{ text: BTN.STATUS }, { text: BTN.MONITOR }],
-      [{ text: BTN.POWER }, { text: BTN.SERVICES }],
-      [{ text: BTN.SETTINGS }],
+      [{ text: BTN.STATUS }, { text: BTN.POWER }],
+      [{ text: BTN.SERVICES }, { text: BTN.NOTIFY }],
+      [{ text: BTN.PANEL, web_app: { url: process.env.WEBAPP_URL ?? 'https://example.com' } }],
     ],
     resize_keyboard: true,
   },
@@ -47,13 +44,12 @@ const KB = {
   },
 };
 
-function kbSettings(notify) {
+function kbNotify(notify) {
   return {
     keyboard: [
       [{ text: `${notify & 1 ? '✅' : '❌'} Старт/стоп сервера` },
        { text: `${notify & 2 ? '✅' : '❌'} Вход/выход игроков` }],
-      [{ text: `${notify & 4 ? '✅' : '❌'} Статус сервисов` },
-       { text: BTN.WIDGET }],
+      [{ text: `${notify & 4 ? '✅' : '❌'} Статус сервисов` }],
       [{ text: BTN.MENU }],
     ],
     resize_keyboard: true,
@@ -110,11 +106,10 @@ function registerHandlers(bot) {
       if (text === '/menu' || text === BTN.MENU) return ctx.reply('Главное меню:', { ...SEND_OPTS, reply_markup: KB.main });
 
       if (text === BTN.STATUS) return await cmdStatus(ctx, chatId);
-      if (text === BTN.MONITOR) return await cmdMonitor(ctx, chatId);
       if (text === BTN.POWER) return ctx.reply('Управление питанием:', { ...SEND_OPTS, reply_markup: KB.power });
       if (text === BTN.SERVICES) return await cmdServices(ctx, chatId);
-      if (text === BTN.SETTINGS) {
-        return ctx.reply('⚙️ Уведомления и виджет:', { ...SEND_OPTS, reply_markup: kbSettings(store.getNotify(chatId)) });
+      if (text === BTN.NOTIFY) {
+        return ctx.reply('🔔 Уведомления (вкл/выкл кнопкой):', { ...SEND_OPTS, reply_markup: kbNotify(store.getNotify(chatId)) });
       }
 
       if (text === BTN.START) return await doPower(ctx, chatId, 'start');
@@ -123,38 +118,12 @@ function registerHandlers(bot) {
       if (text === BTN.KILL) return await doPower(ctx, chatId, 'kill');
       if (text === BTN.BACKUP) return await doBackup(ctx, chatId);
 
-      if (text === BTN.WIDGET) return await sendWidget(ctx, chatId);
-
       if (/^[✅❌]/.test(text)) return await toggleNotify(ctx, chatId, text);
 
       return ctx.reply('Не понял. Нажмите ⬅️ Меню или /help', { ...SEND_OPTS, reply_markup: KB.main });
     } catch (e) {
       log.error('message handler:', e?.message ?? e);
     }
-  });
-
-  // ---------- виджет: тап «Обновить» ----------
-  bot.on('widget_query', async (ctx) => {
-    const wq = ctx.update.widget_query;
-    if (!wq) return;
-    if (!allowed(ctx.from?.id)) return api.answerWidgetQuery({ widget_query_id: wq.id }).catch(() => {});
-    if (wq.data !== 'refresh') {
-      return api.answerWidgetQuery({ widget_query_id: wq.id, data: 'unknown' }).catch(() => {});
-    }
-
-    const res = await collectOnce();
-    if (!res.ok) {
-      return api.answerWidgetQuery({ widget_query_id: wq.id, data: `Ошибка: ${res.error}` }).catch(() => {});
-    }
-
-    store.pushMetricPoint(res.point);
-    const chatId = wq.chat?.id;
-    if (chatId) {
-      const data = widgetDataFrom(store.getHistory(), res.stats, res.query);
-      try { await api.editMessageWidgetData({ chat_id: chatId, message_id: wq.message_id, chat_data: data }); }
-      catch (e) { log.warn('editMessageWidgetData:', e?.message ?? e); }
-    }
-    return api.answerWidgetQuery({ widget_query_id: wq.id }).catch(() => {});
   });
 }
 
@@ -186,33 +155,9 @@ async function onAllow(ctx, chatId, userId, text) {
   return ctx.reply(`✅ Доступ открыт для: ${merged.join(', ')}`, SEND_OPTS);
 }
 
-// ---------- статус / мониторинг ----------
+// ---------- статус (объединённый: состояние + ресурсы + спарклайны) ----------
 
 async function cmdStatus(ctx, chatId) {
-  const s = await getStats();
-  if (!s.ok) return apiError(ctx, s);
-  const q = await getQuery();
-  const query = q.ok ? q.query : null;
-  const st = s.stats;
-
-  const lines = [
-    '<b>🖥 Сервер</b>',
-    `Состояние: <b>${STATE_RU[st.state] ?? esc(st.state)}</b>`,
-    `Аптайм: ${fmtUptime(st.uptimeSec)}`,
-    '',
-  ];
-  if (query) {
-    lines.push(`👥 Игроки: <b>${query.players}</b>${query.maxPlayers ? ` / ${query.maxPlayers}` : ''}`);
-    if (query.names.length) lines.push(`На сервере: ${esc(query.names.join(', '))}`);
-    if (query.version) lines.push(`Версия: ${esc(query.version)}`);
-    lines.push('');
-  }
-  lines.push(...resourceLines(st).map(l => `<code>${l}</code>`));
-  lines.push('', `<i>Сеть (сессия): ↓${fmtBytes(st.rx)} ↑${fmtBytes(st.tx)}</i>`);
-  return ctx.reply(lines.join('\n'), { ...SEND_OPTS, reply_markup: KB.main });
-}
-
-async function cmdMonitor(ctx, chatId) {
   const s = await getStats();
   if (!s.ok) return apiError(ctx, s);
   const q = await getQuery();
@@ -223,16 +168,19 @@ async function cmdMonitor(ctx, chatId) {
 
   const recent = store.getHistory().slice(-40);
   const lines = [
-    '<b>📈 Мониторинг</b>',
-    `Состояние: ${STATE_RU[st.state] ?? esc(st.state)} · Аптайм ${fmtUptime(st.uptimeSec)}`,
+    '<b>🖥 Сервер</b>',
+    `Состояние: <b>${STATE_RU[st.state] ?? esc(st.state)}</b>`,
+    `Аптайм: ${fmtUptime(st.uptimeSec)}`,
     '',
-    `CPU ${Math.round(st.cpu)}%  ${sparkline(recent.map(p => p.cpu), 100) || '<i>история копится…</i>'}`,
-    `RAM ${memPct}% (${fmtBytes(st.memUsed)}/${fmtBytes(st.memLimit)})  ${sparkline(recent.map(p => p.memPct), 100)}`,
-    `Диск ${diskPct}%`,
-    `Игроки ${query ? `${query.players}/${query.maxPlayers}` : '—'}  ${sparkline(recent.map(p => p.players), 10)}`,
-    '',
-    '<i>Полные графики: ⚙️ Настройки → 🖥 Виджет</i>',
+    `👥 Игроки: <b>${query ? query.players : '—'}${query?.maxPlayers ? ` / ${query.maxPlayers}` : ''}</b>  ${sparkline(recent.map(p => p.players), 10)}`,
   ];
+  if (query?.names?.length) lines.push(`На сервере: ${esc(query.names.join(', '))}`);
+  lines.push(
+    '',
+    `CPU ${round1(st.cpu)}%  ${sparkline(recent.map(p => p.cpu), 100) || '<i>история копится…</i>'}`,
+    `RAM ${memPct}% (${fmtBytes(st.memUsed)} / ${st.memLimit ? fmtBytes(st.memLimit) : '?'})  ${sparkline(recent.map(p => p.memPct), 100)}`,
+    `Диск ${diskPct}% (${fmtBytes(st.diskUsed)} / ${st.diskLimit ? fmtBytes(st.diskLimit) : '?'})`,
+  );
   return ctx.reply(lines.join('\n'), { ...SEND_OPTS, reply_markup: KB.main });
 }
 
@@ -255,7 +203,15 @@ async function doPower(ctx, chatId, signal) {
 }
 
 async function doBackup(ctx, chatId) {
-  store.runtime.commandWaits.set(chatId, { kind: 'backup', startedAt: Math.floor(Date.now() / 1000) });
+  // Запоминаем длину лога ДО команды — искать результат будем только
+  // в новых строках (в хвосте могут быть старые "Backup completed").
+  const before = await readLogTail({ withOffset: true });
+  const wait = {
+    kind: 'backup',
+    startedAt: Math.floor(Date.now() / 1000),
+    logOffset: before.ok ? before.totalLength : 0,
+  };
+  store.runtime.commandWaits.set(chatId, wait);
   const r = await sendCommand(config.commands.backup);
   if (r.status === 424) {
     store.runtime.commandWaits.delete(chatId);
@@ -280,7 +236,7 @@ async function cmdServices(ctx, chatId) {
   }
 }
 
-// ---------- настройки ----------
+// ---------- уведомления ----------
 
 async function toggleNotify(ctx, chatId, text) {
   let bit = 0;
@@ -290,34 +246,7 @@ async function toggleNotify(ctx, chatId, text) {
   if (!bit) return;
   const notify = store.toggleNotify(chatId, bit);
   return ctx.reply(notify & bit ? '✅ Включено.' : '❌ Выключено.',
-    { ...SEND_OPTS, reply_markup: kbSettings(notify) });
-}
-
-// ---------- виджет ----------
-
-async function sendWidget(ctx, chatId) {
-  const old = store.getWidgets()[chatId];
-  if (old?.messageId) {
-    ctx.api.deleteMessage({ chat_id: chatId, message_id: old.messageId }).catch(() => {});
-  }
-  const hist = store.getHistory();
-  const stats = hist.at(-1) ?? null;
-  try {
-    const msg = await ctx.api.sendWidget({
-      chat_id: chatId,
-      html: widgetHtml(),
-      chat_data: widgetDataFrom(hist, stats, null),
-      width: 380,
-      height: 480,
-      allow_queries: true,
-    });
-    store.setWidget(chatId, msg.message_id);
-    return ctx.reply('🖥 Виджет отправлен. Обновляется автоматически каждые 2 минуты.', SEND_OPTS);
-  } catch (e) {
-    return ctx.reply(
-      `⚠️ Виджет не поддержан (${esc(e?.message ?? e)}).\n` +
-      `Нужен свежий клиент Telegram (Bot API 10.4+). Текстовые графики: 📈 Мониторинг.`, SEND_OPTS);
-  }
+    { ...SEND_OPTS, reply_markup: kbNotify(notify) });
 }
 
 // ---------- прочее ----------
@@ -326,7 +255,7 @@ function showHelp(ctx) {
   return ctx.reply(
     '<b>Команды</b>\n/start — регистрация и меню\n/id — мой ID\n/menu — меню\n\n' +
     '<b>Для владельца</b>\n/setkey КЛЮЧ — API-ключ YourControl\n/allow ID — дать доступ\n\n' +
-    'Кнопки: 📊 Статус, 📈 Мониторинг, ⚡ Питание, 🌐 Сервисы, ⚙️ Настройки', SEND_OPTS);
+    'Кнопки: 📊 Статус, ⚡ Питание, 🌐 Сервисы, 🔔 Уведомления, 🖥 Панель (графики)', SEND_OPTS);
 }
 
 function apiError(ctx, r) {

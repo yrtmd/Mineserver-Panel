@@ -113,24 +113,6 @@ function chatsWith(bit) {
     .map(([id]) => Number(id));
 }
 
-// ---------- виджеты ----------
-
-function getWidgets() {
-  return read('widgets.json', {});
-}
-
-function setWidget(chatId, messageId) {
-  const w = getWidgets();
-  w[Number(chatId)] = { messageId };
-  write('widgets.json', w);
-}
-
-function deleteWidget(chatId) {
-  const w = getWidgets();
-  delete w[Number(chatId)];
-  write('widgets.json', w);
-}
-
 // ---------- история метрик ----------
 
 function getHistory() {
@@ -157,7 +139,6 @@ const store = {
   setApiToken, getApiToken,
   isOwner, setOwner, getAllowedUsers, addAllowedUsers,
   getNotify, toggleNotify, chatsWith,
-  getWidgets, setWidget, deleteWidget,
   getHistory, pushMetricPoint,
   runtime,
 };
