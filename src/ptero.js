@@ -69,40 +69,89 @@ function mapStats(d) {
   };
 }
 
-/** developer/stats; при 404/405/501 — fallback на стандартный /resources. */
+/**
+ * Метрики сервера. Стратегия:
+ *  1) developer/stats (YourControl), если есть;
+ *  2) стандартный /resources (Pterodactyl) — работает на Pterohost;
+ *  3) если developer/stats однажды вернул 404 — больше его не дёргаем
+ *     (экономит запросы: лимит 300/час).
+ */
+let devStatsMissing = false;
+
 async function getStats() {
-  let r = await request('GET', `/api/client/servers/${panel.serverId}/developer/stats`);
-  if (!r.ok && [404, 405, 501].includes(r.status)) {
-    const alt = await request('GET', `/api/client/servers/${panel.serverId}/resources`);
-    if (alt.ok) {
-      const a = alt.data?.attributes ?? {};
-      return { ...alt, stats: mapStats({
-        cpu: a.resources?.cpu_absolute,
-        memory: { current: a.resources?.memory_bytes, limit: a.resources?.memory_limit_bytes },
-        disk: { current: a.resources?.disk_bytes, limit: a.resources?.disk_limit_bytes },
-        network: { rx_bytes: a.resources?.network_rx_bytes, tx_bytes: a.resources?.network_tx_bytes },
-        uptime: a.resources?.uptime,
-        state: a.current_state,
-      }) };
-    }
-    return alt;
+  if (!devStatsMissing) {
+    const r = await request('GET', `/api/client/servers/${panel.serverId}/developer/stats`);
+    if (r.ok) return { ...r, stats: mapStats(r.data?.data ?? r.data ?? {}) };
+    if (![404, 405, 501].includes(r.status)) return r; // сеть/лимит/ключ — наверх
+    devStatsMissing = true; // панель без developer-API — переключаемся навсегда
+    log.info('developer/stats недоступен (404) — работаю через /resources');
   }
-  if (r.ok) return { ...r, stats: mapStats(r.data?.data ?? r.data ?? {}) };
-  return r;
+  return getResources();
 }
 
-/** Онлайн-игроки. */
+/** Стандартный Pterodactyl /resources. */
+async function getResources() {
+  const alt = await request('GET', `/api/client/servers/${panel.serverId}/resources`);
+  if (!alt.ok) return alt;
+  const a = alt.data?.attributes ?? {};
+  return { ...alt, stats: mapStats({
+    cpu: a.resources?.cpu_absolute,
+    memory: { current: a.resources?.memory_bytes, limit: a.resources?.memory_limit_bytes },
+    disk: { current: a.resources?.disk_bytes, limit: a.resources?.disk_limit_bytes },
+    network: { rx_bytes: a.resources?.network_rx_bytes, tx_bytes: a.resources?.network_tx_bytes },
+    uptime: a.resources?.uptime,
+    state: a.current_state,
+  }) };
+}
+
+/**
+ * Онлайн-игроки. developer/query обычно недоступен на Pterohost,
+ * поэтому основной путь — парсинг хвоста лога (joined/left the game)
+ * + команда `list` для точного количества (ответ читается из лога).
+ * Возвращаем то, что смогли собрать: names из лога, counts из `list`.
+ */
+let devQueryMissing = false;
+
 async function getQuery() {
-  const r = await request('GET', `/api/client/servers/${panel.serverId}/developer/query`);
-  if (!r.ok) return r;
-  const d = r.data?.data ?? r.data ?? {};
-  return { ...r, query: {
-    hostname: d.info?.hostname,
-    version: d.info?.version,
-    players: num(d.info?.players ?? d.online_players),
-    maxPlayers: num(d.info?.maxplayers ?? d.max_players),
-    names: Array.isArray(d.players) ? d.players.map(p => p.name ?? String(p)) : [],
-  } };
+  if (!devQueryMissing) {
+    const r = await request('GET', `/api/client/servers/${panel.serverId}/developer/query`);
+    if (r.ok) {
+      const d = r.data?.data ?? r.data ?? {};
+      return { ...r, query: {
+        hostname: d.info?.hostname,
+        version: d.info?.version,
+        players: num(d.info?.players ?? d.online_players),
+        maxPlayers: num(d.info?.maxplayers ?? d.max_players),
+        names: Array.isArray(d.players) ? d.players.map(p => p.name ?? String(p)) : [],
+      } };
+    }
+    if (![404, 405, 501].includes(r.status)) return r;
+    devQueryMissing = true;
+    log.info('developer/query недоступен (404) — игроки определяются по логу');
+  }
+  return getQueryFromLog();
+}
+
+/** Парсинг хвоста лога: список игроков из последней строки `list`,
+ *  события входа/выхода обрабатывает monitor.js по общему хвосту. */
+async function getQueryFromLog() {
+  const lr = await readLogTail();
+  if (!lr.ok) return lr;
+
+  const text = lr.text ?? '';
+  // Последняя строка "There are N of a max of M players online: nick1, nick2"
+  // (или "...players online" без ников). Vanilla/RCON-формат, понимается и модами.
+  let names = [];
+  let players = 0;
+  let maxPlayers = 0;
+  const listMatches = [...text.matchAll(/There are (\d+) of a max of (\d+) players online[:\s]*([^\n]*)/gi)];
+  const last = listMatches[listMatches.length - 1];
+  if (last) {
+    players = Number(last[1]);
+    maxPlayers = Number(last[2]);
+    names = last[3].split(',').map(s => s.trim()).filter(s => s && s.toLowerCase() !== 'none');
+  }
+  return { ...lr, query: { players, maxPlayers, names, fromLog: true } };
 }
 
 /** Питание: signal = start | stop | restart | kill. */

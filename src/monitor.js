@@ -20,9 +20,17 @@ function api() {
 async function collectOnce() {
   const s = await getStats();
   if (!s.ok) return { ok: false, error: s.error, status: s.status };
+  const st = s.stats;
+
+  // Игроки: если сервер запущен — шлём `list` в консоль, ответ появится
+  // в логе, getQuery() прочитает его. На цикл — 1 запрос (+1 чтение лога).
+  if (st.state === 'running') {
+    const { sendCommand } = require('./ptero');
+    await sendCommand('list').catch(() => {});
+  }
+
   const q = await getQuery();
   const query = q.ok ? q.query : null;
-  const st = s.stats;
 
   const point = {
     t: Math.floor(Date.now() / 1000),
