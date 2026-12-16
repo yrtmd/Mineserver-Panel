@@ -54,20 +54,27 @@ async function monitorTick() {
     return null;
   }
   const { point, stats, query } = res;
-  store.pushMetricPoint(point);
 
-  checkStateChange(stats.state);
+  // Состояние и игроки сравниваются ДО записи истории: prev-значения
+  // восстановим из последней точки истории (переживает рестарт контейнера).
+  const prevPoint = store.getHistory().at(-1) ?? null;
+
+  checkStateChange(stats.state, prevPoint);
   if (query) checkPlayerEvents(query);
 
+  store.pushMetricPoint(point);
   await checkCommandWaits();
 
   return point;
 }
 
-/** Уведомление о смене state (bit 1). */
-function checkStateChange(state) {
+/** Уведомление о смене state (bit 1).
+ *  prevPoint — точка из истории: если бот перезапустился, берём
+ *  предыдущее состояние оттуда, чтобы не пропустить смену. */
+function checkStateChange(state, prevPoint) {
   const rt = store.runtime;
-  const prev = rt.prevState;
+  let prev = rt.prevState;
+  if (prev === null && prevPoint) prev = prevPoint.state;
   rt.prevState = state;
   if (prev === null || prev === state) return;
 
@@ -75,13 +82,24 @@ function checkStateChange(state) {
     : prev === 'offline' && state === 'running' ? '🟢 Сервер запущен'
     : `⚡️ Состояние сервера: ${STATE_RU[state] ?? state} (было: ${STATE_RU[prev] ?? prev})`;
 
+  log.info(`state: ${prev} -> ${state}`);
   store.chatsWith(1).forEach(chatId => sendSafe(chatId, msg));
 }
 
-/** Вход/выход игроков по диффу ников (bit 2). */
+/** Вход/выход игроков по диффу ников (bit 2). prevPlayers тоже
+ *  восстанавливаем из истории — переживает рестарт бота. */
 function checkPlayerEvents(query) {
   const rt = store.runtime;
-  const prev = rt.prevPlayers;
+  let prev = rt.prevPlayers;
+  if (prev === null) {
+    const lastPoint = store.getHistory().at(-1);
+    // Из истории имён нет (только счётчик), но если счётчик совпадает с
+    // текущим — скорее всего состав не менялся: не спамим «зашёл» всем.
+    if (lastPoint && lastPoint.players === query.names.length) {
+      rt.prevPlayers = query.names;
+      return;
+    }
+  }
   rt.prevPlayers = query.names;
   if (prev === null) return;
 
@@ -90,7 +108,10 @@ function checkPlayerEvents(query) {
   const lines = [];
   for (const n of query.names) if (!prevSet.has(n)) lines.push(`🟢 <b>${esc(n)}</b> зашёл на сервер`);
   for (const n of prev) if (!nowSet.has(n)) lines.push(`⚫️ <b>${esc(n)}</b> вышел`);
-  if (lines.length) store.chatsWith(2).forEach(chatId => sendSafe(chatId, lines.join('\n')));
+  if (lines.length) {
+    log.info(`players: ${lines.length} event(s)`);
+    store.chatsWith(2).forEach(chatId => sendSafe(chatId, lines.join('\n')));
+  }
 }
 
 /** Ожидания результатов команд (бэкап/TPS): читаем хвост лога. */

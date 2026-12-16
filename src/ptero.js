@@ -147,6 +147,7 @@ async function getResources() {
   if (limits) {
     stats.memLimit = limits.memLimit;
     stats.diskLimit = limits.diskLimit;
+    stats.cpuLimit = limits.cpuLimit;
   }
   return { ...alt, stats };
 }

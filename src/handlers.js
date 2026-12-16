@@ -37,8 +37,7 @@ const KB = {
     keyboard: [
       [{ text: BTN.START }, { text: BTN.RESTART }],
       [{ text: BTN.STOP }, { text: BTN.KILL }],
-      [{ text: BTN.BACKUP }, { text: BTN.STATUS }],
-      [{ text: BTN.MENU }],
+      [{ text: BTN.BACKUP }, { text: BTN.MENU }],
     ],
     resize_keyboard: true,
   },
@@ -177,7 +176,7 @@ async function cmdStatus(ctx, chatId) {
   if (query?.names?.length) lines.push(`На сервере: ${esc(query.names.join(', '))}`);
   lines.push(
     '',
-    `CPU ${round1(st.cpu)}%  ${sparkline(recent.map(p => p.cpu), 100) || '<i>история копится…</i>'}`,
+    `CPU ${round1(st.cpu)}%${st.cpuLimit ? ` из ${Math.round(st.cpuLimit)}% (${Math.round(st.cpuLimit / 100)} ядер)` : ''}  ${sparkline(recent.map(p => p.cpu), st.cpuLimit || 100)}`,
     `RAM ${memPct}% (${fmtBytes(st.memUsed)} / ${st.memLimit ? fmtBytes(st.memLimit) : '?'})  ${sparkline(recent.map(p => p.memPct), 100)}`,
     `Диск ${diskPct}% (${fmtBytes(st.diskUsed)} / ${st.diskLimit ? fmtBytes(st.diskLimit) : '?'})`,
   );
