@@ -10,9 +10,10 @@ const { log } = require('./log');
 const BASE = 'https://api.cometapi.com/v1';
 
 /** Запрос к LLM. Возвращает текст или null. Никогда не бросает.
- *  deepseek-v4.1-flash — thinking-модель: reasoning тратит токены ДО ответа,
- *  поэтому max_tokens должен быть с запасом, а reasoning_content — игнорироваться. */
-async function generateText(prompt, { apiKey, model, maxTokens = 2000 } = {}) {
+ *  deepseek-v4.1-flash — thinking-модель: CometAPI игнорирует попытки выключить
+ *  reasoning, поэтому max_tokens должен быть большим (8000), чтобы модель
+ *  успела дописать content после размышлений. */
+async function generateText(prompt, { apiKey, model, maxTokens = 8000 } = {}) {
   if (!apiKey) return { ok: false, error: 'NO_KEY' };
   try {
     const body = {
@@ -21,12 +22,6 @@ async function generateText(prompt, { apiKey, model, maxTokens = 2000 } = {}) {
       max_tokens: maxTokens,
       temperature: 1.1,
     };
-    // Пытаемся отключить thinking (для моделей с переключателем; провайдеры
-    // без поддержки поля просто игнорируют его)
-    body.chat_template_kwargs = { thinking: false };
-    // DeepSeek официальный способ: reasoning отключается через модель "-thinking"
-    // либо параметр enable_thinking. Пробуем оба варианта поля.
-    body.enable_thinking = false;
     const res = await fetch(`${BASE}/chat/completions`, {
       method: 'POST',
       headers: {
@@ -34,7 +29,7 @@ async function generateText(prompt, { apiKey, model, maxTokens = 2000 } = {}) {
         Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(90000),
+      signal: AbortSignal.timeout(120000),
     });
     if (!res.ok) {
       const b = await res.text().catch(() => '');
@@ -49,9 +44,9 @@ async function generateText(prompt, { apiKey, model, maxTokens = 2000 } = {}) {
     // ТОЛЬКО content — reasoning_content это след размышлений, не ответ
     const text = String(msg?.content ?? '').trim();
     if (!text) {
-      log.warn('LLM пустой ответ, сырье:', JSON.stringify(data).slice(0, 400));
       const finish = data?.choices?.[0]?.finish_reason;
       const usage = data?.usage;
+      log.warn(`LLM пустой ответ (finish: ${finish}, выход токенов: ${usage?.completion_tokens})`);
       return {
         ok: false,
         error: `пустой ответ модели${finish ? ` (finish_reason: ${finish})` : ''}` +
