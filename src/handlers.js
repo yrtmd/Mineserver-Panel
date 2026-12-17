@@ -378,7 +378,7 @@ function kbJokes(j) {
       [{ text: `🎨 Цвет ника: ${j.personaColor || 'по умолч.'}` }, { text: `💬 Цвет текста: ${j.textColor || 'по умолч.'}` }],
       [{ text: '📝 Промпты' }, { text: '⏱ Интервал' }],
       [{ text: `🤖 Модель: ${j.model}` }],
-      [{ text: `${j.judgeMode ? '🏆 Режим отбора: вкл' : 'Режим отбора: выкл'}` }, { text: '🎲 Анекдот сейчас' }],
+      [{ text: `${j.judgeMode ? '🏆 Режим отбора: вкл' : '🏆 Режим отбора: выкл'}` }, { text: '🎲 Анекдот сейчас' }],
       [{ text: BTN.MENU }],
     ],
     resize_keyboard: true,
@@ -423,7 +423,7 @@ async function handleJokeDialog(ctx, chatId, userId, text) {
 
   // Нажатия кнопок меню анекдотов НЕ должны попадать в поле ввода:
   // отпускаем диалог (сброс) и даём обработать кнопку jokeAction.
-  if (/^(✅|❌|👤|📝|⏱|🤖|🎲|➕|🗑|♻️)/.test(text)) {
+  if (/^(✅|❌|👤|📝|⏱|🤖|🎲|➕|🗑|♻️|🏆|🎨|💬|⚪)/.test(text)) {
     store.runtime.dialogs.delete(chatId);
     return false;
   }
@@ -565,7 +565,7 @@ async function jokeAction(ctx, chatId, userId, text) {
     ctx.reply(`🤖 Пришлите название модели CometAPI (сейчас: ${j.model}):`, SEND_OPTS);
     return true;
   }
-  if (text.startsWith('🏆 Режим отбора')) {
+  if (text.includes('Режим отбора')) {
     store.saveJokes({ judgeMode: !j.judgeMode });
     const now = store.getJokes();
     return ctx.reply(now.judgeMode
