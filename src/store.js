@@ -136,6 +136,7 @@ const DEFAULT_JOKES = {
   ],
   intervalMin: 20,             // минимальный интервал, минут
   intervalMax: 90,             // максимальный интервал, минут
+  judgeMode: false,            // пачка из 3 вариантов + выбор лучшим вторым вызовом
   model: 'deepseek-v4.1-flash',
   apiKey: '',                  // ключ CometAPI
 };

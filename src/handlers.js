@@ -336,7 +336,7 @@ function kbJokes(j) {
       [{ text: `👤 От чьего имени: ${j.persona}` }],
       [{ text: '📝 Промпты' }, { text: '⏱ Интервал' }],
       [{ text: `🤖 Модель: ${j.model}` }],
-      [{ text: '🎲 Анекдот сейчас' }],
+      [{ text: `${j.judgeMode ? '🏆 Режим отбора: вкл' : 'Режим отбора: выкл'}` }, { text: '🎲 Анекдот сейчас' }],
       [{ text: BTN.MENU }],
     ],
     resize_keyboard: true,
@@ -512,6 +512,13 @@ async function jokeAction(ctx, chatId, userId, text) {
     store.runtime.dialogs.set(chatId, { kind: 'joke', field: 'model' });
     ctx.reply(`🤖 Пришлите название модели CometAPI (сейчас: ${j.model}):`, SEND_OPTS);
     return true;
+  }
+  if (text.startsWith('🏆 Режим отбора')) {
+    store.saveJokes({ judgeMode: !j.judgeMode });
+    const now = store.getJokes();
+    return ctx.reply(now.judgeMode
+      ? '🏆 Режим отбора ВКЛЮЧЁН: каждый анекдот генерируется тремя вариантами, лучший выбирает модель-судья. Дольше (~30–60 сек) и дороже (~×3), но качество выше.'
+      : 'Режим отбора выключен: один вариант за запрос.', { ...SEND_OPTS, reply_markup: kbJokes(now) });
   }
   if (text === '🎲 Анекдот сейчас') {
     ctx.reply('🎲 Генерирую анекдот…', SEND_OPTS);

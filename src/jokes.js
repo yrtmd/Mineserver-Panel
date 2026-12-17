@@ -119,6 +119,45 @@ function pickPrompt(prompts) {
   return { idx, text: prompts[idx] };
 }
 
+/** Режим отбора: сгенерировать 3 варианта и выбрать лучший вторым вызовом-судьёй. */
+const JUDGE_PROMPT =
+  'Тебе дали три варианта анекдота про Minecraft. Выбери самый смешной и логичный ' +
+  '(панчлайн вытекает из завязки, без противоречий). ' +
+  'Ответь ОДНОЙ ЦИФРОЙ: 1, 2 или 3 — и ничего больше.';
+
+async function generateBatch(prompt, cfg) {
+  // Один запрос на 3 варианта — экономнее и быстрее, чем три запроса
+  const batchPrompt = prompt +
+    '\n\nПридумай ТРИ РАЗНЫХ варианта такого анекдота. ' +
+    'Выведи их строго в формате:\n1. <вариант>\n2. <вариант>\n3. <вариант>\n' +
+    'Каждый вариант — законченный анекдот на русском, без нумерации внутри и без пояснений.';
+  const gen = await generateText(batchPrompt, { apiKey: cfg.apiKey, model: cfg.model, temperature: 1.0 });
+  if (!gen.ok) return gen;
+  // Парсинг: строки "N. текст" (нумерация может быть 1. / 1) / 1 -
+  const variants = [];
+  for (const m of gen.text.matchAll(/^\s*(\d)\s*[.)\-]\s*(.+)$/gm)) {
+    const t = cleanJoke(m[2]);
+    if (t.length >= 15) variants.push(t);
+  }
+  if (variants.length < 2) {
+    // модель не подчинилась нумерации — используем весь текст как один вариант
+    const single = cleanJoke(gen.text);
+    return single.length >= 15 ? { ok: true, variants: [single] } : { ok: false, error: 'не удалось разобрать варианты' };
+  }
+  return { ok: true, variants };
+}
+
+async function judgePick(variants, cfg) {
+  const listing = variants.map((v, i) => `${i + 1}. ${v}`).join('\n\n');
+  const gen = await generateText(JUDGE_PROMPT + '\n\n' + listing, { apiKey: cfg.apiKey, model: cfg.model, temperature: 0.3, maxTokens: 5000 });
+  if (!gen.ok) {
+    log.warn('judge failed, берём первый вариант:', gen.error);
+    return variants[0];
+  }
+  const n = parseInt(gen.text.match(/[123]/)?.[0], 10);
+  return variants[n - 1] || variants[0];
+}
+
 /** Сгенерировать и отправить анекдот. Возвращает { ok, joke?, error? }. */
 async function sendJokeNow() {
   const cfg = store.getJokes();
@@ -126,9 +165,17 @@ async function sendJokeNow() {
   if (!cfg.apiKey) return { ok: false, error: 'не задан ключ CometAPI (/setllmkey КЛЮЧ)' };
 
   const { idx, text: prompt } = pickPrompt(cfg.prompts);
-  const gen = await generateText(prompt, { apiKey: cfg.apiKey, model: cfg.model });
-  if (!gen.ok) return { ok: false, error: gen.error, promptIdx: idx };
-  const joke = cleanJoke(gen.text);
+
+  let joke;
+  if (cfg.judgeMode) {
+    const batch = await generateBatch(prompt, cfg);
+    if (!batch.ok) return { ok: false, error: batch.error, promptIdx: idx };
+    joke = await judgePick(batch.variants, cfg);
+  } else {
+    const gen = await generateText(prompt, { apiKey: cfg.apiKey, model: cfg.model });
+    if (!gen.ok) return { ok: false, error: gen.error, promptIdx: idx };
+    joke = cleanJoke(gen.text);
+  }
   if (!joke) return { ok: false, error: 'модель вернула пустоту после чистки', promptIdx: idx };
 
   const { sendCommand, getStats } = require('./ptero');
@@ -141,7 +188,7 @@ async function sendJokeNow() {
   const r = await sendCommand(cmd);
   if (r.status === 424) return { ok: false, error: 'сервер не запущен', joke };
   if (!r.ok) return { ok: false, error: r.error, joke };
-  log.info(`joke sent (${cfg.model}, ${joke.length} симв)`);
+  log.info(`joke sent (${cfg.model}${cfg.judgeMode ? ', judge' : ''}, ${joke.length} симв)`);
   return { ok: true, joke };
 }
 
