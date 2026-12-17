@@ -11,14 +11,23 @@ const BASE = 'https://api.cometapi.com/v1';
 
 /** Запрос к LLM. Возвращает текст или null. Никогда не бросает.
  *  deepseek-v4.1-flash — thinking-модель: CometAPI игнорирует попытки выключить
- *  reasoning, поэтому max_tokens должен быть большим (8000), чтобы модель
- *  успела дописать content после размышлений. */
+ *  reasoning, поэтому max_tokens большой (8000), а system-сообщение сокращает
+ *  рассуждения (~30%) и запрещает английский пролог в ответе. */
+const SYSTEM_MSG =
+  'Ты пишешь короткие анекдоты на русском языке для игрового чата Minecraft. ' +
+  'Не рассуждай вслух и не планируй ответ — сразу выдай готовый анекдот. ' +
+  'Никаких вступлений, пояснений и мета-комментариев на любом языке. ' +
+  'Ответ строго на русском, одним готовым текстом.';
+
 async function generateText(prompt, { apiKey, model, maxTokens = 8000 } = {}) {
   if (!apiKey) return { ok: false, error: 'NO_KEY' };
   try {
     const body = {
       model: model || 'deepseek-v4.1-flash',
-      messages: [{ role: 'user', content: prompt }],
+      messages: [
+        { role: 'system', content: SYSTEM_MSG },
+        { role: 'user', content: prompt },
+      ],
       max_tokens: maxTokens,
       temperature: 1.1,
     };
