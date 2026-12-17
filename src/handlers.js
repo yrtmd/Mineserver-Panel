@@ -171,7 +171,7 @@ function registerHandlers(bot) {
           '• Статус сервисов Pterohost',
           { ...SEND_OPTS, reply_markup: kbNotify(store.getNotify(chatId)) });
       }
-      if (text === BTN.JOKES) return await cmdJokes(ctx, chatId, userId);
+      if (text === BTN.JOKES) return await sendJokesMenu(ctx, chatId, userId);
       if (text === BTN.ADMIN) { await cmdAdmin(ctx, chatId, userId); return true; }
 
       if (text === BTN.START) return await doPower(ctx, chatId, 'start');
@@ -197,12 +197,18 @@ function registerHandlers(bot) {
     const cq = ctx.callbackQuery;
     const userId = ctx.from?.id;
     if (!cq) return;
-    const answer = (text) => ctx.api.answerCallbackQuery({ callback_query_id: cq.id, text: text || undefined }).catch(() => {});
-
-    // только настройки анекдотов используют инлайн-кнопки
-    if (!cq.data || !cq.data.startsWith('color:')) return answer();
-
+    const answer = (text) => Promise.resolve(ctx.api?.answerCallbackQuery?.({ callback_query_id: cq.id, text: text || undefined })).catch(() => {});
     const chatId = cq.message?.chat?.id;
+
+    // Возврат в меню анекдотов из палитры
+    if (cq.data === 'back:jokes') {
+      if (!userId || !store.canManageJokes(userId)) return answer('Нет доступа');
+      await sendJokesMenu(ctx.api, chatId, userId);
+      return answer();
+    }
+
+    if (!cq.data.startsWith('color:')) return answer();
+
     if (!chatId || !userId || !store.isOwner(userId)) return answer('Только владелец');
 
     const [, target, value] = cq.data.split(':'); // target: p|t, value: имя|HEX|RESET
@@ -385,14 +391,18 @@ function kbJokes(j) {
   };
 }
 
-function cmdJokes(ctx, chatId, userId) {
+/** Меню анекдотов. Используется и из message (ctx.reply), и из callback
+ *  (через bot.api.sendMessage — у callback-ctx нет reply). */
+async function sendJokesMenu(ctxOrApi, chatId, userId) {
+  const isCtx = typeof ctxOrApi.reply === 'function';
   if (!store.canManageJokes(userId)) {
-    return ctx.reply('🎭 Настройки анекдотов закрыты владельцем (см. 🛡 Админ).', SEND_OPTS);
+    const text = '🎭 Настройки анекдотов закрыты владельцем (см. 🛡 Админ).';
+    return isCtx ? ctxOrApi.reply(text, SEND_OPTS) : ctxOrApi.sendMessage({ chat_id: chatId, text, parse_mode: 'HTML' });
   }
   const j = store.getJokes();
   const status = j.enabled ? '✅ включены' : '❌ выключены';
   const key = j.apiKey ? 'задан ✅' : 'НЕ задан (/setllmkey КЛЮЧ)';
-  return ctx.reply(
+  const text =
     `<b>🎭 Анекдоты в игровой чат</b>\n\n` +
     `Статус: ${status}\n` +
     `От чьего имени: <b>${esc(j.persona)}</b>\n` +
@@ -401,8 +411,9 @@ function cmdJokes(ctx, chatId, userId) {
     `Ключ CometAPI: ${key}\n` +
     `Промптов в пуле: <b>${j.prompts.length}</b> (выбирается случайный)\n\n` +
     `Анекдот приходит в игровой чат от имени ${esc(j.persona)} (tellraw). ` +
-    `Нажмите кнопку настройки, затем пришлите значение текстом. Кнопка «Анекдот сейчас» — тестовый прогон.`,
-    { ...SEND_OPTS, reply_markup: kbJokes(j) });
+    `Нажмите кнопку настройки, затем пришлите значение текстом. Кнопка «Анекдот сейчас» — тестовый прогон.`;
+  const kb = { ...SEND_OPTS, reply_markup: kbJokes(j) };
+  return isCtx ? ctxOrApi.reply(text, kb) : ctxOrApi.sendMessage({ chat_id: chatId, text, parse_mode: 'HTML', ...kb });
 }
 
 /** Диалог ввода настроек: перехватывает следующее сообщение после нажатия кнопки. */
@@ -538,7 +549,7 @@ async function jokeAction(ctx, chatId, userId, text) {
     return true;
   }
   if (text === '📝 Промпты') { await showPromptsMenu(ctx, chatId); return true; }
-  if (text === BTN_JOKES_BACK || text === BTN.JOKES) { await cmdJokes(ctx, chatId, userId); return true; }
+  if (text === BTN_JOKES_BACK || text === BTN.JOKES) { await sendJokesMenu(ctx, chatId, userId); return true; }
   if (text === '➕ Добавить промпт') {
     store.runtime.dialogs.set(chatId, { kind: 'joke', field: 'prompts_add' });
     ctx.reply('➕ Пришлите новый промпт (или несколько, разделяя строкой ---):', SEND_OPTS);
@@ -595,7 +606,7 @@ async function jokeAction(ctx, chatId, userId, text) {
       { text: '🎨 Свой hex', callback_data: `color:${isPersona ? 'p' : 't'}:HEX` },
       { text: '⚪ По умолчанию', callback_data: `color:${isPersona ? 'p' : 't'}:RESET` },
     ]);
-    rows.push([{ text: BTN.MENU }]);
+    rows.push([{ text: '⬅️ Анекдоты', callback_data: 'back:jokes' }]);
     return ctx.reply(
       `<b>${isPersona ? '🎨 Цвет ника' : '💬 Цвет текста'}</b>\n` +
       `Текущий: <b>${esc(current || 'по умолчанию')}</b>\nВыберите цвет:`,

@@ -173,11 +173,28 @@ async function judgePick(variants, cfg) {
   return variants[n - 1] || variants[0];
 }
 
-/** Сгенерировать и отправить анекдот. Возвращает { ok, joke?, error? }. */
-async function sendJokeNow() {
+/** Сгенерировать и отправить анекдот. Возвращает { ok, joke?, error?, skipped? }.
+ *  Экономия LLM-денег: если на сервере нет игроков — генерация не запускается.
+ *  skipReason передаётся вызывающему (фоновый тик молчит, кнопка объяснит). */
+async function sendJokeNow({ requirePlayers = true } = {}) {
   const cfg = store.getJokes();
   if (!cfg.enabled) return { ok: false, error: 'анекдоты выключены' };
   if (!cfg.apiKey) return { ok: false, error: 'не задан ключ CometAPI (/setllmkey КЛЮЧ)' };
+
+  const { getStats, getQuery, sendCommand } = require('./ptero');
+  const st = await getStats();
+  if (!st.ok) return { ok: false, error: `сервер недоступен: ${st.error}` };
+  if (st.stats.state !== 'running') {
+    return { ok: false, error: 'сервер не запущен — tellraw некуда слать', skipped: true };
+  }
+
+  // Игроков нет — генерация не запускается: tellraw уйдёт в пустоту, а деньги
+  // на токены уйдут напрасно.
+  const q = await getQuery();
+  const online = q.ok ? q.query.players : 0;
+  if (requirePlayers && online === 0) {
+    return { ok: false, skipped: true, error: 'на сервере нет игроков — анекдот не генерировался' };
+  }
 
   const { idx, text: prompt } = pickPrompt(cfg.prompts);
 
@@ -193,17 +210,11 @@ async function sendJokeNow() {
   }
   if (!joke) return { ok: false, error: 'модель вернула пустоту после чистки', promptIdx: idx };
 
-  const { sendCommand, getStats } = require('./ptero');
-  const st = await getStats();
-  if (!st.ok) return { ok: false, error: `сервер недоступен: ${st.error}` };
-  if (st.stats.state !== 'running') {
-    return { ok: false, error: 'сервер не запущен — tellraw некуда слать', joke };
-  }
   const cmd = buildTellraw(cfg.persona, joke, cfg.personaColor, cfg.textColor);
   const r = await sendCommand(cmd);
   if (r.status === 424) return { ok: false, error: 'сервер не запущен', joke };
   if (!r.ok) return { ok: false, error: r.error, joke };
-  log.info(`joke sent (${cfg.model}${cfg.judgeMode ? ', judge' : ''}, ${joke.length} симв)`);
+  log.info(`joke sent (${cfg.model}${cfg.judgeMode ? ', judge' : ''}, ${joke.length} симв, игроков ${online})`);
   return { ok: true, joke };
 }
 
