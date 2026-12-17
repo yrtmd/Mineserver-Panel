@@ -24,6 +24,9 @@ async function generateText(prompt, { apiKey, model, maxTokens = 2000 } = {}) {
     // Пытаемся отключить thinking (для моделей с переключателем; провайдеры
     // без поддержки поля просто игнорируют его)
     body.chat_template_kwargs = { thinking: false };
+    // DeepSeek официальный способ: reasoning отключается через модель "-thinking"
+    // либо параметр enable_thinking. Пробуем оба варианта поля.
+    body.enable_thinking = false;
     const res = await fetch(`${BASE}/chat/completions`, {
       method: 'POST',
       headers: {
@@ -83,7 +86,14 @@ function cleanJoke(text) {
   t = t.replace(/^(анекдот|шутка)\s*[:—-]\s*/i, '');
   // снять обёртку в кавычках, если модель завернула целиком
   if (/^["«„]/.test(t) && /["»"]$/.test(t)) t = t.slice(1, -1).trim();
-  return t.slice(0, 500);
+  // Обрезка до 500: по последнему знаку препинания, чтобы не рвать на полуслове
+  if (t.length > 500) {
+    const cut = t.slice(0, 500);
+    const punct = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('!'), cut.lastIndexOf('?'),
+      cut.lastIndexOf('…'), cut.lastIndexOf('\n'));
+    t = punct > 100 ? cut.slice(0, punct + 1).trim() : cut.trim() + '…';
+  }
+  return t;
 }
 
 /** Команда tellraw для вывода текста от имени игрока (формат vanilla). */
