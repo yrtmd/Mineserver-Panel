@@ -573,7 +573,7 @@ async function jokeAction(ctx, chatId, userId, text) {
       : 'Режим отбора выключен: один вариант за запрос.', { ...SEND_OPTS, reply_markup: kbJokes(now) });
   }
   // ---------- цвета ника и текста ----------
-  if (text === '🎨 Цвет ника' || text === '💬 Цвет текста') {
+  if (text.startsWith('🎨 Цвет ника') || text.startsWith('💬 Цвет текста')) {
     const { MC_COLORS } = require('./jokes.js');
     const isPersona = text.includes('ника');
     const current = isPersona ? j.personaColor : j.textColor;
@@ -599,7 +599,7 @@ async function jokeAction(ctx, chatId, userId, text) {
     return ctx.reply(
       `<b>${isPersona ? '🎨 Цвет ника' : '💬 Цвет текста'}</b>\n` +
       `Текущий: <b>${esc(current || 'по умолчанию')}</b>\nВыберите цвет:`,
-      { ...SEND_OPTS, reply_markup: { inline_keyboard: rows } });
+      { ...SEND_OPTS, reply_markup: { inline_keyboard: rows } }), true;
   }
   if (text === '🎲 Анекдот сейчас') {
     ctx.reply('🎲 Генерирую анекдот…', SEND_OPTS);
