@@ -17,9 +17,12 @@ const SYSTEM_MSG =
   'Ты пишешь короткие анекдоты на русском языке для игрового чата Minecraft. ' +
   'Не рассуждай вслух и не планируй ответ — сразу выдай готовый анекдот. ' +
   'Никаких вступлений, пояснений и мета-комментариев на любом языке. ' +
-  'Ответ строго на русском, одним готовым текстом.';
+  'Ответ строго на русском, одним готовым текстом. ' +
+  'Анекдот обязан быть ЛОГИЧНЫМ: панчлайн вытекает из завязки, факты внутри шутки не противоречат ' +
+  'механикам Minecraft и здравому смыслу. Откажись от абсурда ради абсурда — юмор строится ' +
+  'на неожиданном, но осмысленном повороте.';
 
-async function generateText(prompt, { apiKey, model, maxTokens = 8000 } = {}) {
+async function generateText(prompt, { apiKey, model, maxTokens = 8000, temperature = 0.9 } = {}) {
   if (!apiKey) return { ok: false, error: 'NO_KEY' };
   try {
     const body = {
@@ -29,7 +32,7 @@ async function generateText(prompt, { apiKey, model, maxTokens = 8000 } = {}) {
         { role: 'user', content: prompt },
       ],
       max_tokens: maxTokens,
-      temperature: 1.1,
+      temperature,
     };
     const res = await fetch(`${BASE}/chat/completions`, {
       method: 'POST',
