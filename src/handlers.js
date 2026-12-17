@@ -544,7 +544,7 @@ function showPromptsMenu(ctx, chatId) {
       keyboard: [
         [{ text: '➕ Добавить промпт' }, { text: '🗑 Удалить промпт' }],
         [{ text: '♻️ Заменить все' }],
-        [{ text: BTN.MENU_JOKES }],
+        [{ text: '⬅️ Анекдоты' }],
       ],
       resize_keyboard: true,
     } });
