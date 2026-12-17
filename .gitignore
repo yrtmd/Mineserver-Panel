@@ -3,3 +3,5 @@ data/
 .env
 *.log
 backup
+_*.js
+data-test/
