@@ -191,6 +191,47 @@ function registerHandlers(bot) {
       log.error('message handler:', e?.message ?? e);
     }
   });
+
+  // ---------- инлайн-кнопки (палитра цветов анекдотов и т.п.) ----------
+  bot.on('callback_query', async (ctx) => {
+    const cq = ctx.callbackQuery;
+    const userId = ctx.from?.id;
+    if (!cq) return;
+    const answer = (text) => ctx.api.answerCallbackQuery({ callback_query_id: cq.id, text: text || undefined }).catch(() => {});
+
+    // только настройки анекдотов используют инлайн-кнопки
+    if (!cq.data || !cq.data.startsWith('color:')) return answer();
+
+    const chatId = cq.message?.chat?.id;
+    if (!chatId || !userId || !store.isOwner(userId)) return answer('Только владелец');
+
+    const [, target, value] = cq.data.split(':'); // target: p|t, value: имя|HEX|RESET
+    const isPersona = target === 'p';
+
+    // HEX: ставим диалог ввода
+    if (value === 'HEX') {
+      store.runtime.dialogs.set(chatId, { kind: 'joke', field: 'color_hex', extra: { target: isPersona ? 'personaColor' : 'textColor' } });
+      await ctx.api.sendMessage(chatId, '🎨 Пришлите цвет в hex-формате: #FFAA00 (можно без #):', SEND_OPTS);
+      return answer();
+    }
+
+    // RESET: пустая строка = цвет по умолчанию сервера
+    if (value === 'RESET') {
+      store.saveJokes(isPersona ? { personaColor: '' } : { textColor: '' });
+      await ctx.api.sendMessage(chatId, '⚪ Цвет сброшен к стандартному.', SEND_OPTS);
+      return answer('Сброшено');
+    }
+
+    // Именованный цвет из палитры
+    const MC = require('./jokes.js').MC_COLORS;
+    const valid = MC.some(([name]) => name === value);
+    if (!valid) return answer('Неизвестный цвет');
+
+    if (isPersona) store.saveJokes({ personaColor: value });
+    else store.saveJokes({ textColor: value });
+    await ctx.api.sendMessage(chatId, `🎨 Цвет ${isPersona ? 'ника' : 'текста'} установлен: <b>${value}</b>`, SEND_OPTS);
+    return answer('Установлено');
+  });
 }
 
 // ---------- команды владельца ----------
@@ -334,6 +375,7 @@ function kbJokes(j) {
     keyboard: [
       [{ text: `${j.enabled ? '✅' : '❌'} Включить анекдоты` }],
       [{ text: `👤 От чьего имени: ${j.persona}` }],
+      [{ text: `🎨 Цвет ника: ${j.personaColor || 'по умолч.'}` }, { text: `💬 Цвет текста: ${j.textColor || 'по умолч.'}` }],
       [{ text: '📝 Промпты' }, { text: '⏱ Интервал' }],
       [{ text: `🤖 Модель: ${j.model}` }],
       [{ text: `${j.judgeMode ? '🏆 Режим отбора: вкл' : 'Режим отбора: выкл'}` }, { text: '🎲 Анекдот сейчас' }],
@@ -462,6 +504,16 @@ async function handleJokeDialog(ctx, chatId, userId, text) {
       }
       store.saveJokes({ model: text });
       break;
+    case 'color_hex': {
+      const hex = text.replace(/^#/, '');
+      if (!/^[0-9a-fA-F]{6}$/.test(hex)) {
+        ctx.reply('Неверный формат. Нужен hex из 6 символов: #FFAA00 или FFAA00. Пришлите ещё раз:', SEND_OPTS);
+        return true;
+      }
+      const patch = dialog.extra?.target === 'textColor' ? { textColor: '#' + hex } : { personaColor: '#' + hex };
+      store.saveJokes(patch);
+      break;
+    }
   }
   store.runtime.dialogs.delete(chatId);
   ctx.reply('✅ Сохранено.', { ...SEND_OPTS, reply_markup: kbJokes(store.getJokes()) });
@@ -519,6 +571,35 @@ async function jokeAction(ctx, chatId, userId, text) {
     return ctx.reply(now.judgeMode
       ? '🏆 Режим отбора ВКЛЮЧЁН: каждый анекдот генерируется тремя вариантами, лучший выбирает модель-судья. Дольше (~30–60 сек) и дороже (~×3), но качество выше.'
       : 'Режим отбора выключен: один вариант за запрос.', { ...SEND_OPTS, reply_markup: kbJokes(now) });
+  }
+  // ---------- цвета ника и текста ----------
+  if (text === '🎨 Цвет ника' || text === '💬 Цвет текста') {
+    const { MC_COLORS } = require('./jokes.js');
+    const isPersona = text.includes('ника');
+    const current = isPersona ? j.personaColor : j.textColor;
+    const square = (name) => {
+      const hexMap = { red: '#FF5555', green: '#55FF55', yellow: '#FFFF55', gold: '#FFAA00',
+        blue: '#5555FF', aqua: '#55FFFF', white: '#FFFFFF', gray: '#AAAAAA',
+        dark_red: '#AA0000', dark_green: '#00AA00', dark_blue: '#0000AA', dark_aqua: '#00AAAA',
+        dark_gray: '#555555', black: '#000000', light_purple: '#FF55FF', dark_purple: '#AA00AA' };
+      return hexMap[name] ?? '#888888';
+    };
+    const rows = [];
+    for (let i = 0; i < MC_COLORS.length; i += 4) {
+      rows.push(MC_COLORS.slice(i, i + 4).map(([name, ru]) => ({
+        text: `${square(name)} ${ru}`,
+        callback_data: `color:${isPersona ? 'p' : 't'}:${name}`,
+      })));
+    }
+    rows.push([
+      { text: '🎨 Свой hex', callback_data: `color:${isPersona ? 'p' : 't'}:HEX` },
+      { text: '⚪ По умолчанию', callback_data: `color:${isPersona ? 'p' : 't'}:RESET` },
+    ]);
+    rows.push([{ text: BTN.MENU }]);
+    return ctx.reply(
+      `<b>${isPersona ? '🎨 Цвет ника' : '💬 Цвет текста'}</b>\n` +
+      `Текущий: <b>${esc(current || 'по умолчанию')}</b>\nВыберите цвет:`,
+      { ...SEND_OPTS, reply_markup: { inline_keyboard: rows } });
   }
   if (text === '🎲 Анекдот сейчас') {
     ctx.reply('🎲 Генерирую анекдот…', SEND_OPTS);

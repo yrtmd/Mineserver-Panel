@@ -103,10 +103,25 @@ function cleanJoke(text) {
   return t;
 }
 
-/** Команда tellraw для вывода текста от имени игрока (формат vanilla). */
-function buildTellraw(persona, text) {
-  return `tellraw @a ${JSON.stringify({ translate: 'chat.type.text', with: [String(persona), String(text)] })}`;
+/** Команда tellraw: без цветов — простые строки (старый формат), с цветами —
+ *  объекты {"text":…,"color":…}. Цвета: 16 имён Minecraft или hex #RRGGBB. */
+function buildTellraw(persona, text, personaColor = '', textColor = '') {
+  const pc = String(personaColor || '').trim();
+  const tc = String(textColor || '').trim();
+  const with_ = [
+    pc ? { text: String(persona), color: pc } : String(persona),
+    tc ? { text: String(text), color: tc } : String(text),
+  ];
+  return `tellraw @a ${JSON.stringify({ translate: 'chat.type.text', with: with_ })}`;
 }
+
+/** 16 стандартных цветов Minecraft. */
+const MC_COLORS = [
+  ['white', 'Белый'], ['gray', 'Серый'], ['dark_gray', 'Тёмно-серый'], ['black', 'Чёрный'],
+  ['yellow', 'Жёлтый'], ['gold', 'Золотой'], ['red', 'Красный'], ['dark_red', 'Тёмно-красный'],
+  ['green', 'Зелёный'], ['dark_green', 'Тёмно-зелёный'], ['aqua', 'Аква'], ['dark_aqua', 'Тёмно-аква'],
+  ['blue', 'Синий'], ['dark_blue', 'Тёмно-синий'], ['light_purple', 'Сиреневый'], ['dark_purple', 'Пурпурный'],
+];
 
 /** Случайный промпт из пула, без повторов подряд (если промптов > 1). */
 function pickPrompt(prompts) {
@@ -184,7 +199,7 @@ async function sendJokeNow() {
   if (st.stats.state !== 'running') {
     return { ok: false, error: 'сервер не запущен — tellraw некуда слать', joke };
   }
-  const cmd = buildTellraw(cfg.persona, joke);
+  const cmd = buildTellraw(cfg.persona, joke, cfg.personaColor, cfg.textColor);
   const r = await sendCommand(cmd);
   if (r.status === 424) return { ok: false, error: 'сервер не запущен', joke };
   if (!r.ok) return { ok: false, error: r.error, joke };
@@ -225,4 +240,4 @@ function rescheduleJokes() {
   log.info(`следующий анекдот через ~${Math.round(delay / 60000)} мин (диапазон ${cfg.intervalMin}–${cfg.intervalMax} мин)`);
 }
 
-module.exports = { generateText, cleanJoke, buildTellraw, sendJokeNow, rescheduleJokes };
+module.exports = { generateText, cleanJoke, buildTellraw, sendJokeNow, rescheduleJokes, MC_COLORS };
