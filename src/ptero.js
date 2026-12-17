@@ -12,6 +12,61 @@ const { log } = require('./log');
 
 const { panel } = config;
 
+// ---------- учёт расхода API (скользящий час) ----------
+
+const apiUsage = {
+  timestamps: [],   // unix-мс каждого запроса (окно 1 час)
+  last: null,       // { remaining, limit } из последнего ответа
+  byEndpoint: new Map(), // имя_эндпоинта -> count за час
+};
+
+/** Классифицировать путь в человекочитаемую категорию. */
+function endpointName(path) {
+  if (path.includes('/power')) return 'питание';
+  if (path.includes('/command')) return 'команда в консоль';
+  if (path.includes('/files/contents')) return 'чтение лога';
+  if (path.includes('/developer/stats') || path.includes('/resources')) return 'метрики';
+  if (path.includes('/developer/query')) return 'игроки (query)';
+  if (path.includes('/api/client') && !path.includes('/servers/')) return 'список серверов (лимиты)';
+  return 'прочее';
+}
+
+/** Расход за скользящий час: { count, limit, remaining, byEndpoint } */
+function getApiUsage() {
+  const hourAgo = Date.now() - 3600_000;
+  apiUsage.timestamps = apiUsage.timestamps.filter(t => t > hourAgo);
+  const byEndpoint = {};
+  for (const [k, v] of apiUsage.byEndpoint) byEndpoint[k] = v;
+  return {
+    count: apiUsage.timestamps.length,
+    limit: apiUsage.last?.limit ?? 300,
+    remaining: apiUsage.last?.remaining ?? null,
+    byEndpoint,
+  };
+}
+
+function recordRequest(path, rateRemaining) {
+  const now = Date.now();
+  apiUsage.timestamps.push(now);
+  const name = endpointName(path);
+  apiUsage.byEndpoint.set(name, (apiUsage.byEndpoint.get(name) ?? 0) + 1);
+  // Чистим категории, по которым за час не было запросов
+  const hourAgo = now - 3600_000;
+  if (apiUsage.timestamps.length && apiUsage.timestamps[0] > hourAgo) {
+    // timestamps[0] — старейший; если он свежее часа, всё ок, категории не трогаем
+  }
+  if (rateRemaining != null) {
+    apiUsage.last = {
+      remaining: rateRemaining,
+      limit: (apiUsage.last?.limit) ?? (rateRemaining + apiUsage.timestamps.length),
+    };
+  }
+  // если панель подтвердила лимит — уточняем
+  if (apiUsage.last?.remaining != null) {
+    apiUsage.last.limit = Math.max(apiUsage.last.limit, apiUsage.last.remaining + apiUsage.timestamps.length);
+  }
+}
+
 function headers(json = false) {
   const token = store.getApiToken();
   const h = { Accept: 'application/json' };
@@ -38,11 +93,13 @@ async function request(method, path, body) {
     } else {
       data = await res.text();
     }
+    const rateRemaining = Number(res.headers.get('x-ratelimit-remaining'));
+    recordRequest(path, Number.isFinite(rateRemaining) ? rateRemaining : null);
     return {
       ok: res.ok,
       status: res.status,
       data,
-      rateRemaining: Number(res.headers.get('x-ratelimit-remaining')) || null,
+      rateRemaining: Number.isFinite(rateRemaining) ? rateRemaining : null,
       error: res.ok ? null : `HTTP ${res.status}`,
     };
   } catch (e) {
@@ -233,4 +290,4 @@ async function readLogTail({ withOffset = false } = {}) {
   return { ...r, text, ...(withOffset ? { totalLength: full.length } : {}) };
 }
 
-module.exports = { getStats, getQuery, sendPower, sendCommand, readLogTail };
+module.exports = { getStats, getQuery, sendPower, sendCommand, readLogTail, getApiUsage };

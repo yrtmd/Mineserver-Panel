@@ -64,6 +64,19 @@ function setApiToken(token) {
   saveSettings({ pteroToken: String(token).trim() });
 }
 
+/** Кто может управлять настройками анекдотов: только владелец (false) или все с доступом (true). */
+function jokesOpenToAll() {
+  return getSettings().jokesOpenToAll === true;
+}
+
+function setJokesOpenToAll(v) {
+  saveSettings({ jokesOpenToAll: v === true });
+}
+
+function canManageJokes(userId) {
+  return isOwner(userId) || jokesOpenToAll();
+}
+
 function getApiToken() {
   return getSettings().pteroToken ?? null;
 }
@@ -118,16 +131,29 @@ function chatsWith(bit) {
 const DEFAULT_JOKES = {
   enabled: false,
   persona: 'Steve',            // от чьего имени пишутся анекдоты
-  prompt: 'Расскажи ОДИН короткий смешной анекдот про Minecraft (можно про модпаки, крипперов, шахты). ЖЁСТКИЕ ПРАВИЛА: максимум 2-3 предложения, не больше 300 символов, БЕЗ рассуждений и вступлений на английском, БЕЗ markdown, БЕЗ кавычек вокруг всего текста. Ответ — только готовый анекдот целиком на русском языке. Ничего не обрезай.',
+  prompts: [
+    'Расскажи ОДИН короткий смешной анекдот про Minecraft (можно про модпаки, крипперов, шахты). ЖЁСТКИЕ ПРАВИЛА: максимум 2-3 предложения, не больше 300 символов, БЕЗ рассуждений и вступлений на английском, БЕЗ markdown, БЕЗ кавычек вокруг всего текста. Ответ — только готовый анекдот целиком на русском языке. Ничего не обрезай.',
+  ],
   intervalMin: 20,             // минимальный интервал, минут
   intervalMax: 90,             // максимальный интервал, минут
   model: 'deepseek-v4.1-flash',
   apiKey: '',                  // ключ CometAPI
 };
 
+/** Совместимость со старой схемой: если в сохранённых настройках один prompt
+ *  (строка) — превращаем в массив prompts. */
+function normalizeJokes(j) {
+  if (typeof j.prompt === 'string' && j.prompt.trim()) {
+    j.prompts = [j.prompt];
+  }
+  delete j.prompt;
+  if (!Array.isArray(j.prompts) || !j.prompts.length) j.prompts = [...DEFAULT_JOKES.prompts];
+  return j;
+}
+
 function getJokes() {
   const s = getSettings();
-  return { ...DEFAULT_JOKES, ...(s.jokes ?? {}) };
+  return normalizeJokes({ ...DEFAULT_JOKES, ...(s.jokes ?? {}) });
 }
 
 function saveJokes(patch) {
@@ -158,11 +184,12 @@ const runtime = {
   kumaMonitors: null,    // последняя сводка сервисов
   commandWaits: new Map(), // chatId -> { kind, startedAt }
   accessRequests: new Map(), // userId -> ts последнего запроса доступа
-  dialogs: new Map(),      // chatId -> { kind, field } ввод настроек анекдотов
+  dialogs: new Map(),      // chatId -> { kind, field, extra } ввод настроек анекдотов
+  lastPromptIdx: null,     // индекс последнего использованного промпта (без повторов)
 };
 
 const store = {
-  setApiToken, getApiToken,
+  setApiToken, getApiToken, jokesOpenToAll, setJokesOpenToAll, canManageJokes,
   isOwner, setOwner, getAllowedUsers, addAllowedUsers,
   getNotify, toggleNotify, chatsWith,
   getHistory, pushMetricPoint,

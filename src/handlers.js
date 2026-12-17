@@ -17,6 +17,7 @@ const BTN = {
   SERVICES: '🌐 Сервисы',
   NOTIFY: '🔔 Уведомления',
   JOKES: '🎭 Анекдоты',
+  ADMIN: '🛡 Админ',
   START: '▶️ Старт',
   STOP: '⏹ Стоп',
   RESTART: '🔄 Рестарт',
@@ -30,7 +31,7 @@ const KB = {
     keyboard: [
       [{ text: BTN.STATUS }, { text: BTN.POWER }],
       [{ text: BTN.SERVICES }, { text: BTN.NOTIFY }],
-      [{ text: BTN.JOKES }],
+      [{ text: BTN.JOKES }, { text: BTN.ADMIN }],
     ],
     resize_keyboard: true,
   },
@@ -171,6 +172,7 @@ function registerHandlers(bot) {
           { ...SEND_OPTS, reply_markup: kbNotify(store.getNotify(chatId)) });
       }
       if (text === BTN.JOKES) return await cmdJokes(ctx, chatId, userId);
+      if (text === BTN.ADMIN) { await cmdAdmin(ctx, chatId, userId); return true; }
 
       if (text === BTN.START) return await doPower(ctx, chatId, 'start');
       if (text === BTN.RESTART) return await doPower(ctx, chatId, 'restart');
@@ -181,6 +183,7 @@ function registerHandlers(bot) {
       // ВАЖНО: кнопки анекдотов проверяем ДО regex ✅/❌ — их toggle-кнопка
       // («❌ Включить анекдоты») тоже начинается с этих символов.
       if (await jokeAction(ctx, chatId, userId, text)) return;
+      if (adminAction(ctx, chatId, userId, text)) return;
       if (/^[✅❌]/.test(text)) return await toggleNotify(ctx, chatId, text);
 
       return ctx.reply('Не понял. Нажмите ⬅️ Меню или /help', { ...SEND_OPTS, reply_markup: KB.main });
@@ -331,7 +334,7 @@ function kbJokes(j) {
     keyboard: [
       [{ text: `${j.enabled ? '✅' : '❌'} Включить анекдоты` }],
       [{ text: `👤 От чьего имени: ${j.persona}` }],
-      [{ text: '📝 Промпт' }, { text: '⏱ Интервал' }],
+      [{ text: '📝 Промпты' }, { text: '⏱ Интервал' }],
       [{ text: `🤖 Модель: ${j.model}` }],
       [{ text: '🎲 Анекдот сейчас' }],
       [{ text: BTN.MENU }],
@@ -341,8 +344,8 @@ function kbJokes(j) {
 }
 
 function cmdJokes(ctx, chatId, userId) {
-  if (!store.isOwner(userId)) {
-    return ctx.reply('🎭 Настройки анекдотов доступны только владельцу.', SEND_OPTS);
+  if (!store.canManageJokes(userId)) {
+    return ctx.reply('🎭 Настройки анекдотов закрыты владельцем (см. 🛡 Админ).', SEND_OPTS);
   }
   const j = store.getJokes();
   const status = j.enabled ? '✅ включены' : '❌ выключены';
@@ -354,7 +357,7 @@ function cmdJokes(ctx, chatId, userId) {
     `Интервал: случайно ${j.intervalMin}–${j.intervalMax} мин\n` +
     `Модель: <code>${esc(j.model)}</code> (CometAPI)\n` +
     `Ключ CometAPI: ${key}\n` +
-    `Промпт: <i>${esc(j.prompt)}</i>\n\n` +
+    `Промптов в пуле: <b>${j.prompts.length}</b> (выбирается случайный)\n\n` +
     `Анекдот приходит в игровой чат от имени ${esc(j.persona)} (tellraw). ` +
     `Нажмите кнопку настройки, затем пришлите значение текстом. Кнопка «Анекдот сейчас» — тестовый прогон.`,
     { ...SEND_OPTS, reply_markup: kbJokes(j) });
@@ -364,7 +367,7 @@ function cmdJokes(ctx, chatId, userId) {
 async function handleJokeDialog(ctx, chatId, userId, text) {
   const dialog = store.runtime.dialogs.get(chatId);
   if (!dialog || dialog.kind !== 'joke') return false;
-  if (!store.isOwner(userId)) {
+  if (!store.canManageJokes(userId)) {
     store.runtime.dialogs.delete(chatId);
     return false;
   }
@@ -378,7 +381,7 @@ async function handleJokeDialog(ctx, chatId, userId, text) {
 
   // Нажатия кнопок меню анекдотов НЕ должны попадать в поле ввода:
   // отпускаем диалог (сброс) и даём обработать кнопку jokeAction.
-  if (/^(✅|❌|👤|📝|⏱|🤖|🎲)/.test(text)) {
+  if (/^(✅|❌|👤|📝|⏱|🤖|🎲|➕|🗑|♻️)/.test(text)) {
     store.runtime.dialogs.delete(chatId);
     return false;
   }
@@ -392,13 +395,41 @@ async function handleJokeDialog(ctx, chatId, userId, text) {
       }
       store.saveJokes({ persona: text });
       break;
-    case 'prompt':
-      if (text.length < 10) {
-        ctx.reply('Промпт слишком короткий (мин. 10 символов). Пришлите ещё раз:', SEND_OPTS);
+    case 'prompts_replace': {
+      // Вариант В: весь пул одним сообщением, разделитель --- (три дефиса подряд)
+      const list = text.split(/-{3,}/).map(s => s.trim()).filter(s => s.length >= 10);
+      if (!list.length) {
+        ctx.reply('Не нашёл ни одного промпта (мин. 10 символов каждый). Пришлите ещё раз, разделяя их строкой ---:', SEND_OPTS);
         return true;
       }
-      store.saveJokes({ prompt: text });
+      store.saveJokes({ prompts: list });
       break;
+    }
+    case 'prompts_add': {
+      const list = text.split(/-{3,}/).map(s => s.trim()).filter(s => s.length >= 10);
+      if (!list.length) {
+        ctx.reply('Не нашёл ни одного промпта (мин. 10 символов). Пришлите ещё раз:', SEND_OPTS);
+        return true;
+      }
+      store.saveJokes({ prompts: [...store.getJokes().prompts, ...list] });
+      break;
+    }
+    case 'prompts_delete': {
+      const n = Number(text.trim());
+      const j2 = store.getJokes();
+      if (!Number.isInteger(n) || n < 1 || n > j2.prompts.length) {
+        ctx.reply(`Пришлите номер от 1 до ${j2.prompts.length}:`, SEND_OPTS);
+        return true;
+      }
+      if (j2.prompts.length === 1) {
+        ctx.reply('Нельзя удалить единственный промпт. Сначала добавьте другой (➕ Добавить):', SEND_OPTS);
+        return true;
+      }
+      const [removed] = j2.prompts.splice(n - 1, 1);
+      store.saveJokes({ prompts: j2.prompts });
+      ctx.reply(`🗑 Удалён промпт №${n}: «${esc(removed.slice(0, 60))}…»`, SEND_OPTS);
+      break;
+    }
     case 'interval': {
       // Парсер одной величины: "45" (мин), "2ч", "1ч30м" → минуты
       const parseOne = (s) => {
@@ -454,9 +485,22 @@ async function jokeAction(ctx, chatId, userId, text) {
     ctx.reply(`👤 Пришлите ник, от которого будут приходить анекдоты (сейчас: ${j.persona}):`, SEND_OPTS);
     return true;
   }
-  if (text === '📝 Промпт') {
-    store.runtime.dialogs.set(chatId, { kind: 'joke', field: 'prompt' });
-    ctx.reply(`📝 Пришлите промпт для LLM полностью (текущий: «${j.prompt}»):`, SEND_OPTS);
+  if (text === '📝 Промпты') { await showPromptsMenu(ctx, chatId); return true; }
+  if (text === BTN_JOKES_BACK || text === BTN.JOKES) { await cmdJokes(ctx, chatId, userId); return true; }
+  if (text === '➕ Добавить промпт') {
+    store.runtime.dialogs.set(chatId, { kind: 'joke', field: 'prompts_add' });
+    ctx.reply('➕ Пришлите новый промпт (или несколько, разделяя строкой ---):', SEND_OPTS);
+    return true;
+  }
+  if (text === '🗑 Удалить промпт') {
+    store.runtime.dialogs.set(chatId, { kind: 'joke', field: 'prompts_delete' });
+    const n = store.getJokes().prompts.length;
+    ctx.reply(`🗑 Пришлите номер промпта для удаления (от 1 до ${n}):`, SEND_OPTS);
+    return true;
+  }
+  if (text === '♻️ Заменить все') {
+    store.runtime.dialogs.set(chatId, { kind: 'joke', field: 'prompts_replace' });
+    ctx.reply('♻️ Пришлите новый набор промптов одним сообщением, разделяя строкой ---:', SEND_OPTS);
     return true;
   }
   if (text === '⏱ Интервал') {
@@ -484,14 +528,99 @@ async function jokeAction(ctx, chatId, userId, text) {
   return false;
 }
 
-// ---------- прочее ----------
+// ---------- меню промптов (вариант В: пул + точечное удаление) ----------
+
+function showPromptsMenu(ctx, chatId) {
+  const j = store.getJokes();
+  const list = j.prompts
+    .map((p, i) => `${i + 1}. <i>${esc(p.length > 100 ? p.slice(0, 100) + '…' : p)}</i>`)
+    .join('\n');
+  return ctx.reply(
+    `<b>📝 Пул промптов</b> (${j.prompts.length} шт.)\n\n` +
+    `${list}\n\n` +
+    `Каждый анекдот использует случайный промпт из пула (без повторов подряд). ` +
+    `Кнопки ниже: добавить, удалить по номеру или заменить весь набор.`,
+    { ...SEND_OPTS, reply_markup: {
+      keyboard: [
+        [{ text: '➕ Добавить промпт' }, { text: '🗑 Удалить промпт' }],
+        [{ text: '♻️ Заменить все' }],
+        [{ text: BTN.MENU_JOKES }],
+      ],
+      resize_keyboard: true,
+    } });
+}
+
+// ---------- админ-меню ----------
+
+const BTN_ADM = {
+  JOKES_ACCESS: '🔓 Доступ к анекдотам для всех',
+  BACK: '⬅️ Меню',
+};
+
+function kbAdmin() {
+  return {
+    keyboard: [
+      [{ text: `📊 Расход API YourControl` }],
+      [{ text: `${store.jokesOpenToAll() ? '🔒' : '🔓'} Доступ к анекдотам для всех` }],
+      [{ text: BTN.MENU }],
+    ],
+    resize_keyboard: true,
+  };
+}
+
+function cmdAdmin(ctx, chatId, userId) {
+  if (!store.isOwner(userId)) {
+    return ctx.reply('🛡 Админ-настройки доступны только владельцу.', SEND_OPTS);
+  }
+  const open = store.jokesOpenToAll();
+  return ctx.reply(
+    `<b>🛡 Админ-настройки</b>\n\n` +
+    `Доступ к настройкам анекдотов: <b>${open ? 'у всех пользователей с доступом к боту' : 'только у владельца'}</b>\n` +
+    `Пользователей с доступом к боту: ${store.getAllowedUsers().length}\n\n` +
+    `Кнопка «Расход API» покажет загрузку лимита YourControl за скользящий час.`,
+    { ...SEND_OPTS, reply_markup: kbAdmin() });
+}
+
+function adminAction(ctx, chatId, userId, text) {
+  if (!store.isOwner(userId)) return false;
+  if (text.includes('Доступ к анекдотам')) {
+    const next = !store.jokesOpenToAll();
+    store.setJokesOpenToAll(next);
+    return ctx.reply(
+      next
+        ? '🔓 Настройки анекдотов открыты всем пользователям бота.'
+        : '🔒 Настройки анекдотов снова только у владельца.',
+      { ...SEND_OPTS, reply_markup: kbAdmin() });
+  }
+  if (text.includes('Расход API')) {
+    const { getApiUsage } = require('./ptero');
+    const u = getApiUsage();
+    const byEndpoint = Object.entries(u.byEndpoint)
+      .sort((a, b) => b[1] - a[1])
+      .map(([k, v]) => `• ${esc(k)}: ${v}`)
+      .join('\n');
+    return ctx.reply(
+      `<b>📊 Расход API YourControl</b>\n\n` +
+      `За скользящий час: <b>${u.count}</b> из ${u.limit} запросов\n` +
+      (u.remaining != null ? `Панель подтверждает остаток: <b>${u.remaining}</b>\n` : '') +
+      (byEndpoint ? `\n<b>По типам:</b>\n${byEndpoint}` : '') +
+      `\n\n<i>Счётчик считает запросы с момента старта бота; окно — 1 час.` +
+      `${u.count === 0 ? ' Пока запросов не было.' : ''}</i>`,
+      { ...SEND_OPTS, reply_markup: kbAdmin() });
+  }
+  return false;
+}
+
+// ---------- проче�� ----------
+
+const BTN_JOKES_BACK = '⬅️ Анекдоты';
 
 function showHelp(ctx) {
   return ctx.reply(
     '<b>Команды</b>\n/start — регистрация и меню\n/id — мой ID\n/menu — меню\n\n' +
     '<b>Для владельца</b>\n/setkey КЛЮЧ — API-ключ YourControl\n/allow ID — дать доступ\n' +
     '/setllmkey КЛЮЧ — ключ CometAPI (анекдоты)\n\n' +
-    'Кнопки: 📊 Статус, ⚡ Питание, 🌐 Сервисы, 🔔 Уведомления, 🎭 Анекдоты. Панель — кнопка меню ☰', SEND_OPTS);
+    'Кнопки: 📊 Статус, ⚡ Питание, 🌐 Сервисы, 🔔 Уведомления, 🎭 Анекдоты, 🛡 Админ. Панель — кнопка меню ☰', SEND_OPTS);
 }
 
 function apiError(ctx, r) {

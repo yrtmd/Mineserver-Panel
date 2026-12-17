@@ -101,16 +101,28 @@ function buildTellraw(persona, text) {
   return `tellraw @a ${JSON.stringify({ translate: 'chat.type.text', with: [String(persona), String(text)] })}`;
 }
 
+/** Случайный промпт из пула, без повторов подряд (если промптов > 1). */
+function pickPrompt(prompts) {
+  if (!Array.isArray(prompts) || prompts.length === 0) return { idx: 0, text: '' };
+  if (prompts.length === 1) return { idx: 0, text: prompts[0] };
+  const last = store.runtime.lastPromptIdx;
+  let idx;
+  do { idx = Math.floor(Math.random() * prompts.length); } while (idx === last);
+  store.runtime.lastPromptIdx = idx;
+  return { idx, text: prompts[idx] };
+}
+
 /** Сгенерировать и отправить анекдот. Возвращает { ok, joke?, error? }. */
 async function sendJokeNow() {
   const cfg = store.getJokes();
   if (!cfg.enabled) return { ok: false, error: 'анекдоты выключены' };
   if (!cfg.apiKey) return { ok: false, error: 'не задан ключ CometAPI (/setllmkey КЛЮЧ)' };
 
-  const gen = await generateText(cfg.prompt, { apiKey: cfg.apiKey, model: cfg.model });
-  if (!gen.ok) return { ok: false, error: gen.error };
+  const { idx, text: prompt } = pickPrompt(cfg.prompts);
+  const gen = await generateText(prompt, { apiKey: cfg.apiKey, model: cfg.model });
+  if (!gen.ok) return { ok: false, error: gen.error, promptIdx: idx };
   const joke = cleanJoke(gen.text);
-  if (!joke) return { ok: false, error: 'модель вернула пустоту после чистки' };
+  if (!joke) return { ok: false, error: 'модель вернула пустоту после чистки', promptIdx: idx };
 
   const { sendCommand, getStats } = require('./ptero');
   const st = await getStats();
