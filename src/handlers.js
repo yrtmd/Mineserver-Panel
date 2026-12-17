@@ -217,14 +217,14 @@ function registerHandlers(bot) {
     // HEX: ставим диалог ввода
     if (value === 'HEX') {
       store.runtime.dialogs.set(chatId, { kind: 'joke', field: 'color_hex', extra: { target: isPersona ? 'personaColor' : 'textColor' } });
-      await ctx.api.sendMessage(chatId, '🎨 Пришлите цвет в hex-формате: #FFAA00 (можно без #):', SEND_OPTS);
+      await ctx.api.sendMessage({ chat_id: chatId, text: '🎨 Пришлите цвет в hex-формате: #FFAA00 (можно без #):', ...SEND_OPTS });
       return answer();
     }
 
     // RESET: пустая строка = цвет по умолчанию сервера
     if (value === 'RESET') {
       store.saveJokes(isPersona ? { personaColor: '' } : { textColor: '' });
-      await ctx.api.sendMessage(chatId, '⚪ Цвет сброшен к стандартному.', SEND_OPTS);
+      await ctx.api.sendMessage({ chat_id: chatId, text: '⚪ Цвет сброшен к стандартному.', ...SEND_OPTS });
       return answer('Сброшено');
     }
 
@@ -235,7 +235,7 @@ function registerHandlers(bot) {
 
     if (isPersona) store.saveJokes({ personaColor: value });
     else store.saveJokes({ textColor: value });
-    await ctx.api.sendMessage(chatId, `🎨 Цвет ${isPersona ? 'ника' : 'текста'} установлен: <b>${value}</b>`, SEND_OPTS);
+    await ctx.api.sendMessage({ chat_id: chatId, text: `🎨 Цвет ${isPersona ? 'ника' : 'текста'} установлен: <b>${value}</b>`, ...SEND_OPTS });
     return answer('Установлено');
   });
 }
@@ -589,15 +589,15 @@ async function jokeAction(ctx, chatId, userId, text) {
     const isPersona = text.includes('ника');
     const current = isPersona ? j.personaColor : j.textColor;
     const square = (name) => {
-      const hexMap = { red: '#FF5555', green: '#55FF55', yellow: '#FFFF55', gold: '#FFAA00',
-        blue: '#5555FF', aqua: '#55FFFF', white: '#FFFFFF', gray: '#AAAAAA',
-        dark_red: '#AA0000', dark_green: '#00AA00', dark_blue: '#0000AA', dark_aqua: '#00AAAA',
-        dark_gray: '#555555', black: '#000000', light_purple: '#FF55FF', dark_purple: '#AA00AA' };
-      return hexMap[name] ?? '#888888';
+      const hexMap = { red: '🟥', green: '🟩', yellow: '🟨', gold: '🟡',
+        blue: '🟦', aqua: '🩵', white: '⚪', gray: '🩶',
+        dark_red: '🔺', dark_green: '🟢', dark_blue: '🔵', dark_aqua: '🔷',
+        dark_gray: '⬛', black: '⚫', light_purple: '🩷', dark_purple: '🟣' };
+      return hexMap[name] ?? '⬜';
     };
     const rows = [];
-    for (let i = 0; i < MC_COLORS.length; i += 4) {
-      rows.push(MC_COLORS.slice(i, i + 4).map(([name, ru]) => ({
+    for (let i = 0; i < MC_COLORS.length; i += 2) {
+      rows.push(MC_COLORS.slice(i, i + 2).map(([name, ru]) => ({
         text: `${square(name)} ${ru}`,
         callback_data: `color:${isPersona ? 'p' : 't'}:${name}`,
       })));

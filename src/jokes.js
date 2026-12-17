@@ -9,10 +9,7 @@ const { log } = require('./log');
 
 const BASE = 'https://api.cometapi.com/v1';
 
-/** Запрос к LLM. Возвращает текст или null. Никогда не бросает.
- *  deepseek-v4.1-flash — thinking-модель: CometAPI игнорирует попытки выключить
- *  reasoning, поэтому max_tokens большой (8000), а system-сообщение сокращает
- *  рассуждения (~30%) и запрещает английский пролог в ответе. */
+/** System-сообщение: сокращает reasoning и задаёт правила ответа для любой модели. */
 const SYSTEM_MSG =
   'Ты пишешь короткие анекдоты на русском языке для игрового чата Minecraft. ' +
   'Не рассуждай вслух и не планируй ответ — сразу выдай готовый анекдот. ' +
@@ -22,7 +19,13 @@ const SYSTEM_MSG =
   'механикам Minecraft и здравому смыслу. Откажись от абсурда ради абсурда — юмор строится ' +
   'на неожиданном, но осмысленном повороте.';
 
-async function generateText(prompt, { apiKey, model, maxTokens = 8000, temperature = 0.9 } = {}) {
+/** Запрос к LLM. Модельно-независимый:
+ *  - temperature передаётся ТОЛЬКО если caller явно разрешил (someModels его
+ *    не поддерживают: deepseek-v4.1-flash = только default 1);
+ *  - max_tokens с запасом для thinking-моделей; обычным моделям хватает и это
+ *    не мешает (платим за фактические токены);
+ *  - ответ берётся только из content. */
+async function generateText(prompt, { apiKey, model, maxTokens = 8000, temperature } = {}) {
   if (!apiKey) return { ok: false, error: 'NO_KEY' };
   try {
     const body = {
@@ -32,8 +35,8 @@ async function generateText(prompt, { apiKey, model, maxTokens = 8000, temperatu
         { role: 'user', content: prompt },
       ],
       max_tokens: maxTokens,
-      temperature,
     };
+    if (temperature !== undefined) body.temperature = temperature;
     const res = await fetch(`${BASE}/chat/completions`, {
       method: 'POST',
       headers: {
@@ -45,7 +48,12 @@ async function generateText(prompt, { apiKey, model, maxTokens = 8000, temperatu
     });
     if (!res.ok) {
       const b = await res.text().catch(() => '');
-      return { ok: false, error: `HTTP ${res.status}: ${b.slice(0, 200)}` };
+      const errText = `HTTP ${res.status}: ${b.slice(0, 200)}`;
+      // Unsupported value temperature → повтор без temperature (адаптация к модели)
+      if (res.status === 400 && b.includes('temperature') && temperature !== undefined) {
+        return generateText(prompt, { apiKey, model, maxTokens }); // без temperature
+      }
+      return { ok: false, error: errText };
     }
     const data = await res.json();
     // CometAPI: некоторые ошибки приходят с HTTP 200 внутри error-объекта
@@ -146,7 +154,7 @@ async function generateBatch(prompt, cfg) {
     '\n\nПридумай ТРИ РАЗНЫХ варианта такого анекдота. ' +
     'Выведи их строго в формате:\n1. <вариант>\n2. <вариант>\n3. <вариант>\n' +
     'Каждый вариант — законченный анекдот на русском, без нумерации внутри и без пояснений.';
-  const gen = await generateText(batchPrompt, { apiKey: cfg.apiKey, model: cfg.model, temperature: 1.0 });
+  const gen = await generateText(batchPrompt, { apiKey: cfg.apiKey, model: cfg.model });
   if (!gen.ok) return gen;
   // Парсинг: строки "N. текст" (нумерация может быть 1. / 1) / 1 -
   const variants = [];
@@ -164,7 +172,8 @@ async function generateBatch(prompt, cfg) {
 
 async function judgePick(variants, cfg) {
   const listing = variants.map((v, i) => `${i + 1}. ${v}`).join('\n\n');
-  const gen = await generateText(JUDGE_PROMPT + '\n\n' + listing, { apiKey: cfg.apiKey, model: cfg.model, temperature: 0.3, maxTokens: 5000 });
+  // Без temperature: некоторые модели (deepseek-v4.1-flash) принимают только default
+  const gen = await generateText(JUDGE_PROMPT + '\n\n' + listing, { apiKey: cfg.apiKey, model: cfg.model, maxTokens: 5000 });
   if (!gen.ok) {
     log.warn('judge failed, берём первый вариант:', gen.error);
     return variants[0];
