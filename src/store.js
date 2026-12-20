@@ -189,7 +189,9 @@ const runtime = {
   commandWaits: new Map(), // chatId -> { kind, startedAt }
   accessRequests: new Map(), // userId -> ts последнего запроса доступа
   dialogs: new Map(),      // chatId -> { kind, field, extra } ввод настроек анекдотов
-  lastPromptIdx: null,     // индекс последнего использованного промпта (без повторов)
+  deck: null,              // колода промптов (перемешанные индексы)
+  deckSize: 0,             // размер пула, на котором собрана колода
+  deckFingerprint: '',     // отпечаток пула — для сброса колоды при замене промптов
 };
 
 const store = {

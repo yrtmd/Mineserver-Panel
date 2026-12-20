@@ -138,14 +138,37 @@ const MC_COLORS = [
   ['blue', 'Синий'], ['dark_blue', 'Тёмно-синий'], ['light_purple', 'Сиреневый'], ['dark_purple', 'Пурпурный'],
 ];
 
-/** Случайный промпт из пула, без повторов подряд (если промптов > 1). */
+/** Колода промптов: перемешанный список индексов. Все промпты выдаются ровно
+ *  один раз за цикл; новая колода собирается при исчерпании и при смене пула. */
+function buildDeck(size) {
+  const deck = [...Array(size).keys()];
+  for (let i = deck.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [deck[i], deck[j]] = [deck[j], deck[i]];
+  }
+  return deck;
+}
+
+/** Взять следующий промпт из колоды. Колодa живёт в runtime и сбрасывается,
+ *  когда размер пула изменился (замена/добавление/удаление промптов). */
 function pickPrompt(prompts) {
   if (!Array.isArray(prompts) || prompts.length === 0) return { idx: 0, text: '' };
   if (prompts.length === 1) return { idx: 0, text: prompts[0] };
-  const last = store.runtime.lastPromptIdx;
-  let idx;
-  do { idx = Math.floor(Math.random() * prompts.length); } while (idx === last);
-  store.runtime.lastPromptIdx = idx;
+
+  const rt = store.runtime;
+  // Сброс колоды: пул изменился (другой размер или другое содержимое)
+  if (!rt.deck || rt.deckSize !== prompts.length ||
+      !rt.deck.every(i => i < prompts.length) ||
+      rt.deckFingerprint !== prompts.join('\u0000')) {
+    rt.deck = buildDeck(prompts.length);
+    rt.deckSize = prompts.length;
+    rt.deckFingerprint = prompts.join('\u0000');
+  }
+  // Колода кончилась — пересобрать
+  if (!rt.deck.length) {
+    rt.deck = buildDeck(prompts.length);
+  }
+  const idx = rt.deck.shift();
   return { idx, text: prompts[idx] };
 }
 
@@ -309,4 +332,4 @@ function parseTemplate(text) {
   return result;
 }
 
-module.exports = { generateText, cleanJoke, buildTellraw, sendJokeNow, rescheduleJokes, MC_COLORS, exportTemplate, parseTemplate, activeSystemPrompt, DEFAULT_SYSTEM_MSG };
+module.exports = { generateText, cleanJoke, buildTellraw, sendJokeNow, rescheduleJokes, MC_COLORS, exportTemplate, parseTemplate, activeSystemPrompt, DEFAULT_SYSTEM_MSG, pickPrompt };
