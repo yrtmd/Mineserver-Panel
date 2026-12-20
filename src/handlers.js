@@ -220,7 +220,7 @@ function registerHandlers(bot) {
 
     if (!cq.data.startsWith('color:')) return answer();
 
-    if (!chatId || !userId || !store.isOwner(userId)) return answer('Только владелец');
+    if (!chatId || !userId || !store.canManageJokes(userId)) return answer('Только владелец');
 
     const [, target, value] = cq.data.split(':'); // target: p|t, value: имя|HEX|RESET
     const isPersona = target === 'p';
@@ -544,8 +544,18 @@ async function handleJokeDialog(ctx, chatId, userId, text) {
 }
 
 /** Кнопки меню анекдотов: настройка с диалогом или мгновенное действие. */
+const JOKE_BUTTON_RE = /(Включить анекдоты|От чьего имени|Промпты|Добавить промпт|Удалить промпт|Заменить все|Интервал|Модель|Режим отбора|Цвет ника|Цвет текста|Свой hex|По умолчанию|Анекдот сейчас)/;
+
 async function jokeAction(ctx, chatId, userId, text) {
-  if (!store.isOwner(userId)) return false;
+  // Доступ к настройкам: владелец или все (если открыто в 🛡 Админ).
+  // При закрытом доступе отвечаем понятно, а не «Не понял».
+  if (!store.canManageJokes(userId)) {
+    if (JOKE_BUTTON_RE.test(text)) {
+      ctx.reply('🎭 Настройки анекдотов закрыты владельцем (см. 🛡 Админ).', SEND_OPTS);
+      return true;
+    }
+    return false;
+  }
   const j = store.getJokes();
 
   if (text.includes('Включить анекдоты')) {
