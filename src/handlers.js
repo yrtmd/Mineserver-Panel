@@ -689,7 +689,7 @@ async function onTemplateFile(ctx, chatId, userId, doc) {
   }
   try {
     // Библиотека: getFile даёт file_path, контент качаем с api.telegram.org/file/bot<token>/
-    const f = await ctx.api.getFile(doc.file_id);
+    const f = await ctx.api.getFile({ file_id: doc.file_id });
     const res = await fetch(`https://api.telegram.org/file/bot${process.env.BOT_TOKEN}/${f.file_path}`);
     if (!res.ok) throw new Error(`HTTP ${res.status} при скачивании файла`);
     const content = await res.text();

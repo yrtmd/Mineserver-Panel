@@ -36,7 +36,10 @@ Module.prototype.require = function (id) {
         return Promise.resolve({ message_id: 1 });
       }
       answerCallbackQuery() { return Promise.resolve({}); }
-      getFile(file_id) { return Promise.resolve({ file_id, file_path: 'documents/' + file_id + '.txt' }); }
+      getFile(params) {
+        assert(params && typeof params === 'object' && params.file_id, 'getFile обязан получать { file_id }');
+        return Promise.resolve({ file_id: params.file_id, file_path: 'documents/' + params.file_id + '.txt' });
+      }
       deleteMessage() { return Promise.resolve({}); }
     }
     class MockBot {
