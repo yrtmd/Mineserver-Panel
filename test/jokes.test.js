@@ -36,6 +36,7 @@ Module.prototype.require = function (id) {
         return Promise.resolve({ message_id: 1 });
       }
       answerCallbackQuery() { return Promise.resolve({}); }
+      getFile(file_id) { return Promise.resolve({ file_id, file_path: 'documents/' + file_id + '.txt' }); }
       deleteMessage() { return Promise.resolve({}); }
     }
     class MockBot {
@@ -51,9 +52,11 @@ Module.prototype.require = function (id) {
 };
 
 global.fetch = async (url, opts = {}) => {
-  if (String(url).includes('cometapi')) {
+  const u = String(url);
+  if (u.includes('cometapi')) {
     const body = JSON.parse(opts.body);
     state.llmRequests.push({ temperature: body.temperature, maxTokens: body.max_tokens, model: body.model });
+    state.systemMsgInBody = body.messages?.[0]?.role === 'system' && body.messages[0].content.length > 20;
     const resp = state.llmScript.shift() ?? { content: 'Запасной анекдот.' };
     if (resp.error) return { ok: false, status: resp.status ?? 400, text: async () => JSON.stringify(resp.error) };
     return {
@@ -64,7 +67,14 @@ global.fetch = async (url, opts = {}) => {
       }),
     };
   }
-  throw new Error('неожиданный fetch: ' + url);
+  // Файл шаблона с api.telegram.org/file/... — отдаём содержимое state.templateFileContent
+  if (u.includes('api.telegram.org/file/')) {
+    return { ok: true, text: async () => state.templateFileContent ?? '' };
+  }
+  if (u.includes('api.telegram.org/file/')) {
+    return { ok: true, text: async () => state.templateFileContent ?? '' };
+  }
+  throw new Error('неожиданный fetch: ' + u);
 };
 
 process.env.BOT_TOKEN = '12345:dummy';
@@ -190,6 +200,52 @@ async function test(name, fn) {
     state.replies.length = 0;
     await cbFn({ callbackQuery: { id: '2', data: 'back:jokes', message: { chat: { id: 111 } } }, from: { id: 111 }, api: bot.api });
     check('меню анекдотов пришло', state.replies.at(-1).includes('Анекдоты в игровой чат'));
+  });
+
+  await test('txt-шаблон: экспорт содержит [system], [prompts] и все промпты', async () => {
+    store.saveJokes({ prompts: ['Промпт альфа про шахты', 'Промпт бета про зелья'] });
+    const { exportTemplate } = require('../src/jokes.js');
+    const tpl = exportTemplate();
+    check('есть [system]', tpl.includes('[system]'));
+    check('есть [prompts]', tpl.includes('[prompts]'));
+    check('оба промпта на месте', tpl.includes('Промпт альфа') && tpl.includes('Промпт бета'));
+    check('разделитель --- между промптами', tpl.includes('---'));
+  });
+
+  await test('txt-шаблон: parseTemplate читает [system] и [prompts]', async () => {
+    const { parseTemplate } = require('../src/jokes.js');
+    const r = parseTemplate('[system]\nБудь краток и логичен.\n\n[prompts]\nПервый про мобов\n---\nВторой про редстоун');
+    assert.strictEqual(r.systemPrompt, 'Будь краток и логичен.');
+    assert.deepStrictEqual(r.prompts, ['Первый про мобов', 'Второй про редстоун']);
+    check('обе секции распарсены', true);
+  });
+
+  await test('txt-шаблон: применение через файл (document)', async () => {
+    state.templateFileContent = '[system]\nНовый системный промпт из файла.\n\n[prompts]\nФайловый промпт один\n---\nФайловый промпт два';
+    await msgFn({ chat: { id: 111 }, chatId: 111, from: { id: 111 }, api: bot.api,
+      message: { document: { file_id: 'f1', file_name: 'template.txt', file_size: 200 } },
+      reply: async (t) => { state.replies.push(t); } });
+    const j = store.getJokes();
+    check('systemPrompt из файла', j.systemPrompt === 'Новый системный промпт из файла.');
+    check('промпты из файла', j.prompts.length === 2 && j.prompts[0] === 'Файловый промпт один');
+    check('подтверждение с превью', state.replies.at(-1).includes('Шаблон применён'));
+  });
+
+  await test('txt-шаблон: битый файл (без разделов) — rejection', async () => {
+    const before = JSON.stringify(store.getJokes());
+    state.templateFileContent = 'просто текст без разделов';
+    await msgFn({ chat: { id: 111 }, chatId: 111, from: { id: 111 }, api: bot.api,
+      message: { document: { file_id: 'f2', file_name: 'bad.txt', file_size: 30 } },
+      reply: async (t) => { state.replies.push(t); } });
+    check('ошибка показана', state.replies.at(-1).includes('не применён'));
+    check('настройки не тронуты', JSON.stringify(store.getJokes()) === before);
+  });
+
+  await test('systemPrompt: используется в LLM-запросе', async () => {
+    state.llmScript = [{ content: 'Анекдот.' }];
+    const { generateText } = require('../src/jokes.js');
+    await generateText('тест', { apiKey: 'k', model: 'm' });
+    check('кастомный system уходит в запрос', state.systemMsgInBody === true);
   });
 
   console.log('\n══════════════════════════');

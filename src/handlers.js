@@ -127,8 +127,10 @@ function registerHandlers(bot) {
   bot.on('message', async (ctx) => {
     const chatId = ctx.chatId;
     const userId = ctx.from?.id;
+    // Файл шаблона: document без текста
+    const doc = ctx.message?.document;
     const text = (ctx.message?.text ?? '').trim();
-    if (!text || !chatId || !userId) return;
+    if (!chatId || !userId) return;
 
     // Служебная команда доступна всем
     if (text === '/id') {
@@ -136,6 +138,15 @@ function registerHandlers(bot) {
     }
 
     if (!allowed(userId)) return; // молчаливый отказ чужим
+
+    // Приём txt-шаблона файлом (работает когда ждём его, либо владелец просто шлёт .txt)
+    if (doc) {
+      if (!store.canManageJokes(userId)) return;
+      const isTmpl = store.runtime.dialogs.get(chatId)?.field === 'template_file';
+      if (!isTmpl && !(doc.file_name ?? '').toLowerCase().endsWith('.txt')) return;
+      return onTemplateFile(ctx, chatId, userId, doc);
+    }
+    if (!text) return;
 
     try {
       if (text.startsWith('/setkey ')) return await onSetKey(ctx, chatId, userId, text);
@@ -385,6 +396,7 @@ function kbJokes(j) {
       [{ text: '📝 Промпты' }, { text: '⏱ Интервал' }],
       [{ text: `🤖 Модель: ${j.model}` }],
       [{ text: `${j.judgeMode ? '🏆 Режим отбора: вкл' : '🏆 Режим отбора: выкл'}` }, { text: '🎲 Анекдот сейчас' }],
+      [{ text: '📄 Шаблон: скачать' }, { text: '📄 Шаблон: загрузить' }],
       [{ text: BTN.MENU }],
     ],
     resize_keyboard: true,
@@ -583,6 +595,22 @@ async function jokeAction(ctx, chatId, userId, text) {
       ? '🏆 Режим отбора ВКЛЮЧЁН: каждый анекдот генерируется тремя вариантами, лучший выбирает модель-судья. Дольше (~30–60 сек) и дороже (~×3), но качество выше.'
       : 'Режим отбора выключен: один вариант за запрос.', { ...SEND_OPTS, reply_markup: kbJokes(now) });
   }
+  // ---------- txt-шаблон (системный промпт + пул анекдотов) ----------
+  if (text === '📄 Шаблон: скачать') {
+    const { exportTemplate } = require('./jokes.js');
+    const { InputFile } = require('node-telegram-bot-api');
+    const content = exportTemplate();
+    const date = new Date().toISOString().slice(0, 10);
+    await ctx.api.sendDocument({ chat_id: chatId, document: new InputFile(Buffer.from(content, 'utf8'), `jokes-template-${date}.txt`), caption: '📄 Текущий применённый шаблон. Правьте [system] и [prompts], затем пришлите файл обратно («📄 Шаблон: загрузить»).' });
+    return true;
+  }
+  if (text === '📄 Шаблон: загрузить') {
+    store.runtime.dialogs.set(chatId, { kind: 'joke', field: 'template_file' });
+    ctx.reply(
+      '📄 Пришлите txt-файл шаблона (разделы [system] и [prompts], промпты разделяются строкой ---).\n' +
+      'Скачать текущий: «📄 Шаблон: скачать».\nОтмена: /menu', SEND_OPTS);
+    return true;
+  }
   // ---------- цвета ника и текста ----------
   if (text.startsWith('🎨 Цвет ника') || text.startsWith('💬 Цвет текста')) {
     const { MC_COLORS } = require('./jokes.js');
@@ -647,6 +675,42 @@ function showPromptsMenu(ctx, chatId) {
       ],
       resize_keyboard: true,
     } });
+}
+
+/** Приём txt-шаблона (document): скачать файл, распарсить, применить. */
+async function onTemplateFile(ctx, chatId, userId, doc) {
+  const { parseTemplate } = require('./jokes.js');
+  const fileName = doc.file_name ?? 'файл';
+  if (!/\.txt$/i.test(fileName)) {
+    return ctx.reply(`⚠️ Жду .txt файл, а пришло: <code>${esc(fileName)}</code>`, SEND_OPTS);
+  }
+  if (doc.file_size > 512 * 1024) {
+    return ctx.reply('⚠️ Файл слишком большой (лимит 512 КБ).', SEND_OPTS);
+  }
+  try {
+    // Библиотека: getFile даёт file_path, контент качаем с api.telegram.org/file/bot<token>/
+    const f = await ctx.api.getFile(doc.file_id);
+    const res = await fetch(`https://api.telegram.org/file/bot${process.env.BOT_TOKEN}/${f.file_path}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status} при скачивании файла`);
+    const content = await res.text();
+
+    const parsed = parseTemplate(content);
+    if (parsed.error) {
+      return ctx.reply(`⚠️ Шаблон не применён: ${esc(parsed.error)}`, SEND_OPTS);
+    }
+    store.saveJokes(parsed);
+    const { activeSystemPrompt } = require('./jokes.js');
+    const sys = parsed.systemPrompt !== undefined ? parsed.systemPrompt : activeSystemPrompt();
+    const j = store.getJokes();
+    return ctx.reply(
+      `✅ Шаблон применён.\n\n` +
+      `Системный промпт: <i>${esc(sys.slice(0, 100))}${sys.length > 100 ? '…' : ''}</i>\n` +
+      `Промптов в пуле: <b>${j.prompts.length}</b>`,
+      { ...SEND_OPTS, reply_markup: kbJokes(j) });
+  } catch (e) {
+    log.error('template file:', e?.message ?? e);
+    return ctx.reply(`⚠️ Не удалось обработать файл: ${esc(e?.message ?? e)}`, SEND_OPTS);
+  }
 }
 
 // ---------- админ-меню ----------

@@ -9,8 +9,9 @@ const { log } = require('./log');
 
 const BASE = 'https://api.cometapi.com/v1';
 
-/** System-сообщение: сокращает reasoning и задаёт правила ответа для любой модели. */
-const SYSTEM_MSG =
+/** System-сообщение по умолчанию: сокращает reasoning и задаёт правила ответа
+ *  для любой модели. Может быть переопределено через настройки (systemPrompt). */
+const DEFAULT_SYSTEM_MSG =
   'Ты пишешь короткие анекдоты на русском языке для игрового чата Minecraft. ' +
   'Не рассуждай вслух и не планируй ответ — сразу выдай готовый анекдот. ' +
   'Никаких вступлений, пояснений и мета-комментариев на любом языке. ' +
@@ -19,19 +20,25 @@ const SYSTEM_MSG =
   'механикам Minecraft и здравому смыслу. Откажись от абсурда ради абсурда — юмор строится ' +
   'на неожиданном, но осмысленном повороте.';
 
+/** Актуальный системный промпт: пользовательский, если задан, иначе дефолт. */
+function activeSystemPrompt() {
+  const custom = String(store.getJokes().systemPrompt ?? '').trim();
+  return custom || DEFAULT_SYSTEM_MSG;
+}
+
 /** Запрос к LLM. Модельно-независимый:
  *  - temperature передаётся ТОЛЬКО если caller явно разрешил (someModels его
  *    не поддерживают: deepseek-v4.1-flash = только default 1);
  *  - max_tokens с запасом для thinking-моделей; обычным моделям хватает и это
  *    не мешает (платим за фактические токены);
  *  - ответ берётся только из content. */
-async function generateText(prompt, { apiKey, model, maxTokens = 8000, temperature } = {}) {
+async function generateText(prompt, { apiKey, model, maxTokens = 8000, temperature, system } = {}) {
   if (!apiKey) return { ok: false, error: 'NO_KEY' };
   try {
     const body = {
       model: model || 'deepseek-v4.1-flash',
       messages: [
-        { role: 'system', content: SYSTEM_MSG },
+        { role: 'system', content: system || activeSystemPrompt() },
         { role: 'user', content: prompt },
       ],
       max_tokens: maxTokens,
@@ -260,4 +267,46 @@ function rescheduleJokes() {
   log.info(`следующий анекдот через ~${Math.round(delay / 60000)} мин (диапазон ${cfg.intervalMin}–${cfg.intervalMax} мин)`);
 }
 
-module.exports = { generateText, cleanJoke, buildTellraw, sendJokeNow, rescheduleJokes, MC_COLORS };
+// ---------- txt-шаблон: экспорт и импорт ----------
+
+const TEMPLATE_HEADER = '# Шаблон анекдотов. Разделы [system] и [prompts]; промпты разделяются строкой "---"';
+
+/** Экспорт применённых настроек в txt-шаблон. */
+function exportTemplate() {
+  const cfg = store.getJokes();
+  const system = cfg.systemPrompt?.trim() ? cfg.systemPrompt.trim()
+    : DEFAULT_SYSTEM_MSG + '\n(встроенный по умолчанию — задайте [system], чтобы переопределить)';
+  const prompts = cfg.prompts.map(p => p.trim()).join('\n---\n');
+  return `${TEMPLATE_HEADER}\n\n[system]\n${system}\n\n[prompts]\n${prompts}\n`;
+}
+
+/** Парсинг txt-шаблона. Возвращает { systemPrompt?, prompts? } или { error }. */
+function parseTemplate(text) {
+  const t = String(text);
+  const hasSystem = /^\s*\[system\]\s*$/im.test(t);
+  const hasPrompts = /^\s*\[prompts\]\s*$/im.test(t);
+  if (!hasSystem && !hasPrompts) {
+    return { error: 'не найдены разделы [system] и/или [prompts]' };
+  }
+  const result = {};
+  if (hasSystem) {
+    const m = t.match(/^\s*\[system\]\s*$/im);
+    const endIdx = hasPrompts
+      ? t.slice(m.index).search(/^\s*\[prompts\]\s*$/im) + m.index
+      : t.length;
+    const block = t.slice(m.index + m[0].length, endIdx).trim();
+    if (block.length < 10) return { error: 'раздел [system] пуст или слишком короткий' };
+    // маркер встроенного дефолта → сброс на дефолт
+    result.systemPrompt = block.includes('(встроенный по умолчанию)') ? '' : block;
+  }
+  if (hasPrompts) {
+    const m = t.match(/^\s*\[prompts\]\s*$/im);
+    const block = t.slice(m.index + m[0].length).trim();
+    const list = block.split(/-{3,}/).map(s => s.trim()).filter(s => s.length >= 10);
+    if (!list.length) return { error: 'раздел [prompts] пуст (нужен хотя бы один промпт от 10 символов)' };
+    result.prompts = list;
+  }
+  return result;
+}
+
+module.exports = { generateText, cleanJoke, buildTellraw, sendJokeNow, rescheduleJokes, MC_COLORS, exportTemplate, parseTemplate, activeSystemPrompt, DEFAULT_SYSTEM_MSG };
